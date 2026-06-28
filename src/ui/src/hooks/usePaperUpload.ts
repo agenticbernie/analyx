@@ -66,12 +66,19 @@ export function usePaperUpload(): UsePaperUploadReturn {
 
         // ── Auto-extract path diagram ─────────────────────────
         setUIState({ isExtracting: true });
+        const extractContext = `Title: ${data.title}\nFilename: ${file.name}\nPages: ${data.page_count ?? "?"}\nChunks: ${data.chunksIndexed}`;
+        console.log("[Extract Diagram] Calling /api/v1/agent/extract-diagram for:", { paperId: data.id, context: extractContext });
         try {
-          const extractContext = `Title: ${data.title}\nFilename: ${file.name}\nPages: ${data.page_count ?? "?"}\nChunks: ${data.chunksIndexed}`;
           const { data: diagram } = await api.post("/api/v1/agent/extract-diagram", {
             context: extractContext,
             paper_id: data.id,
           });
+
+          console.log("[Extract Diagram] Response:", diagram);
+
+          if (diagram?.warning) {
+            addToast({ message: diagram.warning, type: "info" });
+          }
 
           if (diagram?.nodes?.length > 0 || diagram?.edges?.length > 0) {
             setPathDiagram({
@@ -82,13 +89,14 @@ export function usePaperUpload(): UsePaperUploadReturn {
               message: `Extracted ${diagram.nodes.length} variables from paper.`,
               type: "success",
             });
-          } else {
+          } else if (!diagram?.warning) {
             addToast({
               message: "No variables found automatically. Drag nodes to build your diagram manually.",
               type: "info",
             });
           }
-        } catch {
+        } catch (err) {
+          console.error("[Extract Diagram] Network error:", err);
           addToast({
             message: "Auto-extraction unavailable. Add variables manually on the diagram canvas.",
             type: "info",

@@ -277,6 +277,18 @@ function DiagramCanvasInner() {
             </div>
           </div>
         )}
+        {!isExtracting && pathDiagramNodes.length === 0 && pathDiagramEdges.length === 0 && (
+          <div className="absolute inset-0 z-40 flex items-center justify-center pointer-events-none">
+            <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-zinc-300 bg-white/60 px-6 py-8 text-center dark:border-zinc-600 dark:bg-zinc-900/60">
+              <p className="text-sm font-medium text-zinc-500 dark:text-zinc-400">
+                AI couldn&apos;t find variables
+              </p>
+              <p className="text-xs text-zinc-400 dark:text-zinc-500 max-w-64">
+                Drag variables from the toolbar or re-upload a paper with clearer hypotheses.
+              </p>
+            </div>
+          </div>
+        )}
         <ReactFlow
           nodes={nodes}
           edges={edges}

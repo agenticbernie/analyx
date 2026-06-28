@@ -1,3 +1,4 @@
+import logging
 import re
 from typing import Dict, List, Optional
 
@@ -196,7 +197,11 @@ def extract_diagram(body: ExtractDiagramRequest):
     Accepts paper context text, calls the LLM with the
     ``extract_path_diagram`` tool, and returns validated
     Abstract Logic JSON (nodes + edges).
+
+    If extraction fails, returns an empty diagram with a
+    ``warning`` field so the frontend never sees an HTTP error.
     """
+    logger = logging.getLogger(__name__)
     prompt = build_agent_prompt(
         rag_context=body.context,
         user_query=(
@@ -210,16 +215,26 @@ def extract_diagram(body: ExtractDiagramRequest):
         {"role": "user", "content": prompt},
     ]
 
-    response, _log = call_llm(messages, tools=[EXTRACT_PATH_DIAGRAM])
-    diagram, error = extract_diagram_from_response(response)
+    try:
+        response, _log = call_llm(messages, tools=[EXTRACT_PATH_DIAGRAM])
+        diagram, error = extract_diagram_from_response(response)
 
-    if error:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Diagram extraction failed: {error}",
-        )
+        if error:
+            logger.warning("Diagram extraction returned error: %s", error)
+            return {
+                "nodes": [],
+                "edges": [],
+                "warning": f"AI extraction failed: {error}. Add variables manually.",
+            }
 
-    return diagram
+        return diagram
+    except Exception as exc:
+        logger.exception("Diagram extraction raised exception")
+        return {
+            "nodes": [],
+            "edges": [],
+            "warning": f"AI extraction unavailable: {exc}. Add variables manually.",
+        }
 
 
 class PreprocessingRequest(BaseModel):
