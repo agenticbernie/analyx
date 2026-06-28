@@ -1,11 +1,13 @@
 "use client";
 
-import { FileText, Plus, Trash2 } from "lucide-react";
+import { useRef } from "react";
+import { FileText, Loader2, Plus, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { useStore, type Paper } from "@/store";
 import { IntegrityToggle } from "@/components/integrity/IntegrityToggle";
+import { usePaperUpload } from "@/hooks/usePaperUpload";
 
 function PaperItem({ paper, onRemove }: { paper: Paper; onRemove: (id: string) => void }) {
   return (
@@ -16,7 +18,7 @@ function PaperItem({ paper, onRemove }: { paper: Paper; onRemove: (id: string) =
           {paper.title}
         </p>
         <p className="text-xs text-zinc-500">
-          {paper.chunksIndexed} chunks · {paper.uploadedAt}
+          {paper.chunksIndexed} chunks &middot; {paper.uploadedAt}
         </p>
       </div>
       <button
@@ -31,18 +33,17 @@ function PaperItem({ paper, onRemove }: { paper: Paper; onRemove: (id: string) =
 }
 
 export function Sidebar() {
+  const inputRef = useRef<HTMLInputElement>(null);
   const papers = useStore((s) => s.papers);
-  const addPaper = useStore((s) => s.addPaper);
   const removePaper = useStore((s) => s.removePaper);
+  const { upload, isUploading } = usePaperUpload();
 
-  const handleAddPaper = () => {
-    const id = crypto.randomUUID();
-    addPaper({
-      id,
-      title: `Paper ${papers.length + 1}`,
-      chunksIndexed: 0,
-      uploadedAt: new Date().toLocaleDateString(),
-    });
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      upload(file);
+    }
+    e.target.value = "";
   };
 
   return (
@@ -51,8 +52,31 @@ export function Sidebar() {
         <h2 className="text-sm font-semibold text-zinc-500 uppercase tracking-wider">
           Literature
         </h2>
-        <Button variant="ghost" size="icon" onClick={handleAddPaper} title="Add paper">
-          <Plus className="h-4 w-4" />
+
+        {/* Hidden native file input */}
+        <input
+          ref={inputRef}
+          type="file"
+          accept=".pdf,application/pdf"
+          onChange={handleFileChange}
+          className="hidden"
+          aria-hidden="true"
+        />
+
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={() => inputRef.current?.click()}
+          disabled={isUploading}
+          title="Upload Research Paper (PDF)"
+          aria-label="Upload Research Paper (PDF)"
+          className="relative transition-transform hover:scale-110 active:scale-95"
+        >
+          {isUploading ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Upload className="h-4 w-4" />
+          )}
         </Button>
       </div>
 

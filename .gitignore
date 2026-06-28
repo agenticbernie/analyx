@@ -20,3 +20,6 @@ Thumbs.db
 
 # Benchmarks
 .benchmarks/
+
+# Runtime uploads
+apps/bernorix-api/uploads/
