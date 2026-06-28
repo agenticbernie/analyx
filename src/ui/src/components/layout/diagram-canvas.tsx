@@ -1,0 +1,274 @@
+"use client";
+
+import { useCallback, useMemo, useRef, useEffect } from "react";
+import {
+  ReactFlow,
+  Background,
+  Controls,
+  MiniMap,
+  type Node,
+  type Edge,
+  type OnNodesChange,
+  type OnEdgesChange,
+  type OnConnect,
+  type Connection,
+  type EdgeChange,
+  type NodeChange,
+  applyNodeChanges,
+  applyEdgeChanges,
+  useNodesState,
+  useEdgesState,
+  MarkerType,
+  ReactFlowProvider,
+  addEdge,
+  reconnectEdge,
+  type OnReconnect,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import { Button } from "@/components/ui/button";
+import { useStore } from "@/store";
+import { Play, Download, LayoutGrid } from "lucide-react";
+import { nodeTypes } from "@/components/diagram/nodeTypes";
+import { getLayoutedElements } from "@/components/diagram/layout";
+import { useAnalyze } from "@/hooks/useApi";
+
+let edgeCounter = 0;
+
+function getNextEdgeId(): string {
+  edgeCounter += 1;
+  return `e-${edgeCounter}`;
+}
+
+function storeToFlowNodes(pathDiagram: ReturnType<typeof useStore.getState>["pathDiagram"]): Node[] {
+  return pathDiagram.nodes.map((n) => ({
+    id: n.id,
+    type: "variable",
+    position: { x: 0, y: 0 },
+    data: {
+      label: n.label,
+      variableType: n.type,
+    },
+  }));
+}
+
+function storeToFlowEdges(pathDiagram: ReturnType<typeof useStore.getState>["pathDiagram"]): Edge[] {
+  return pathDiagram.edges.map((e, i) => ({
+    id: `e-${i}`,
+    source: e.source_id,
+    target: e.target_id,
+    label: e.hypothesis_label,
+    type: "smoothstep",
+    markerEnd: { type: MarkerType.ArrowClosed, width: 18, height: 18 },
+    style: { stroke: "#71717a", strokeWidth: 2 },
+    labelStyle: { fontSize: 11, fontWeight: 500, fill: "#71717a" },
+    reconnectable: true,
+  }));
+}
+
+function DiagramCanvasInner() {
+  const pathDiagram = useStore((s) => s.pathDiagram);
+  const setUIState = useStore((s) => s.setUIState);
+  const addEdgeAction = useStore((s) => s.addEdge);
+  const prevDiagramRef = useRef(pathDiagram);
+
+  const flowNodes = useMemo(() => storeToFlowNodes(pathDiagram), [pathDiagram]);
+  const flowEdges = useMemo(() => storeToFlowEdges(pathDiagram), [pathDiagram]);
+
+  const layouted = useMemo(
+    () => getLayoutedElements(flowNodes, flowEdges),
+    [flowNodes, flowEdges]
+  );
+
+  const [nodes, setNodes] = useNodesState(layouted.nodes);
+  const [edges, setEdges] = useEdgesState(layouted.edges);
+
+  useEffect(() => {
+    if (prevDiagramRef.current !== pathDiagram) {
+      setNodes(layouted.nodes);
+      setEdges(layouted.edges);
+      prevDiagramRef.current = pathDiagram;
+    }
+  }, [pathDiagram, layouted, setNodes, setEdges]);
+
+  const handleNodesChange: OnNodesChange = useCallback(
+    (changes: NodeChange[]) => {
+      setNodes((nds) => applyNodeChanges(changes, nds));
+    },
+    [setNodes]
+  );
+
+  const handleEdgesChange: OnEdgesChange = useCallback(
+    (changes: EdgeChange[]) => {
+      for (const c of changes) {
+        if (c.type === "remove") {
+          const edge = edges.find((e) => e.id === c.id);
+          if (edge) {
+            useStore.getState().removeEdge(edge.source, edge.target);
+          }
+        }
+      }
+      setEdges((eds) => applyEdgeChanges(changes, eds));
+    },
+    [setEdges, edges]
+  );
+
+  const handleReconnect: OnReconnect = useCallback(
+    (oldEdge: Edge, newConnection: Connection) => {
+      setEdges((eds) => reconnectEdge(oldEdge, newConnection, eds));
+      useStore.getState().removeEdge(oldEdge.source, oldEdge.target);
+      if (newConnection.source && newConnection.target) {
+        useStore.getState().addEdge({
+          source_id: newConnection.source,
+          target_id: newConnection.target,
+          hypothesis_label: oldEdge.label as string,
+        });
+      }
+    },
+    [setEdges]
+  );
+
+  const handleConnect: OnConnect = useCallback(
+    (connection: Connection) => {
+      if (!connection.source || !connection.target) return;
+      if (connection.source === connection.target) return;
+      const alreadyExists = edges.some(
+        (e) => e.source === connection.source && e.target === connection.target
+      );
+      if (alreadyExists) return;
+      const id = getNextEdgeId();
+      setEdges((eds) =>
+        addEdge(
+          { ...connection, id, label: `H${edges.length + 1}` },
+          eds
+        )
+      );
+      addEdgeAction({
+        source_id: connection.source,
+        target_id: connection.target,
+        hypothesis_label: `H${edges.length + 1}`,
+      });
+    },
+    [setEdges, edges, addEdgeAction]
+  );
+
+  const analyzeMutation = useAnalyze();
+
+  const handleAnalyze = useCallback(() => {
+    const store = useStore.getState();
+    const edges = store.pathDiagram.edges;
+    const nodes = store.pathDiagram.nodes;
+    if (edges.length === 0 || nodes.length === 0) return;
+
+    const depVar = nodes.find((n) => n.type === "DEPENDENT");
+    if (!depVar) return;
+
+    const indepVars = nodes
+      .filter((n) => n.type === "INDEPENDENT" || n.type === "CONTROL")
+      .map((n) => n.label);
+    const mediatorVars = nodes
+      .filter((n) => n.type === "MEDIATOR")
+      .map((n) => n.label);
+
+    const syntaxParts: string[] = [];
+    syntaxParts.push(`${depVar.label} ~ ${[...indepVars, ...mediatorVars].join(" + ")}`);
+    if (mediatorVars.length > 0 && indepVars.length > 0) {
+      for (const mv of mediatorVars) {
+        syntaxParts.push(`${mv} ~ ${indepVars.join(" + ")}`);
+      }
+    }
+
+    analyzeMutation.mutate({
+      method: "pls_sem",
+      model_syntax: syntaxParts.join("\n"),
+      data_file_path: "",
+      options: {},
+    });
+  }, [analyzeMutation]);
+
+  const handleReLayout = useCallback(() => {
+    const { nodes: relayoutedNodes } = getLayoutedElements(
+      nodes,
+      edges
+    );
+    setNodes(relayoutedNodes);
+  }, [nodes, edges, setNodes]);
+
+  return (
+    <div className="flex flex-1 flex-col">
+      <div className="flex items-center justify-between border-b border-zinc-200 bg-white px-4 py-2 dark:border-zinc-800 dark:bg-zinc-950">
+        <h1 className="text-sm font-semibold text-zinc-500 uppercase tracking-wider">
+          Path Diagram
+        </h1>
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={handleReLayout}
+            title="Auto-layout diagram"
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={handleAnalyze}
+            disabled={analyzeMutation.isPending}
+          >
+            <Play className="mr-1 h-3.5 w-3.5" />
+            {analyzeMutation.isPending ? "Running..." : "Analyze"}
+          </Button>
+          <Button size="sm" variant="ghost">
+            <Download className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex-1">
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          onNodesChange={handleNodesChange}
+          onEdgesChange={handleEdgesChange}
+          onConnect={handleConnect}
+          onReconnect={handleReconnect}
+          nodeTypes={nodeTypes}
+          fitView
+          attributionPosition="bottom-left"
+          deleteKeyCode={["Backspace", "Delete"]}
+          connectionLineStyle={{ stroke: "#71717a", strokeWidth: 2 }}
+          defaultEdgeOptions={{
+            type: "smoothstep",
+            markerEnd: { type: MarkerType.ArrowClosed, width: 18, height: 18 },
+            style: { strokeWidth: 2 },
+          }}
+        >
+          <Background color="#e4e4e7" gap={20} />
+          <Controls className="!rounded-lg !border-zinc-200 !shadow-sm" />
+          <MiniMap
+            nodeStrokeWidth={3}
+            maskColor="rgba(0,0,0,0.06)"
+            style={{ borderRadius: 8 }}
+            pannable
+            zoomable
+            nodeColor={(n) => {
+              const t = (n.data as { variableType?: string })?.variableType;
+              if (t === "INDEPENDENT") return "#3b82f6";
+              if (t === "MEDIATOR") return "#f59e0b";
+              if (t === "DEPENDENT") return "#22c55e";
+              if (t === "CONTROL") return "#a855f7";
+              return "#71717a";
+            }}
+          />
+        </ReactFlow>
+      </div>
+    </div>
+  );
+}
+
+export function DiagramCanvas() {
+  return (
+    <ReactFlowProvider>
+      <DiagramCanvasInner />
+    </ReactFlowProvider>
+  );
+}
