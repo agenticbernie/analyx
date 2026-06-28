@@ -10,9 +10,21 @@ app = FastAPI(
     "All math is executed natively via numpy/scipy — never by an LLM.",
 )
 
+# CORS — allow only the known frontend origins.
+#
+# We use explicit origins instead of ``["*"]`` because ``allow_credentials=True``
+# (required for file uploads and cookies) is **not** compatible with wildcard
+# origins per the CORS spec — the browser would reject credentialed requests.
+# Pinning origins also prevents any unexpected domain from making API calls
+# in the event of a DNS rebind or proxy misconfiguration.
+ALLOWED_ORIGINS = [
+    "https://bernorix.onrender.com",
+    "http://localhost:3000",
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
