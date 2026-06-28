@@ -87,6 +87,39 @@ class VectorStore:
         )
         return len(chunks)
 
+    def get_chunks_by_source(
+        self, source_file: str
+    ) -> List[dict]:
+        """Retrieve all chunks whose ``source_file`` metadata contains *source_file*.
+
+        Uses ChromaDB's ``$contains`` filter on metadata.
+        Returns a list of dicts with keys ``text``, ``source_file``,
+        ``page_number``, ``chunk_index``, ``section_title``.
+        """
+        try:
+            results = self._collection.get(
+                where={"source_file": {"$contains": source_file}},
+            )
+        except Exception:
+            return []
+
+        hits: List[dict] = []
+        if not results or not results.get("ids"):
+            return hits
+
+        for i in range(len(results["ids"])):
+            meta = results["metadatas"][i] if results.get("metadatas") else {}
+            hits.append(
+                {
+                    "text": results["documents"][i] if results.get("documents") else "",
+                    "source_file": meta.get("source_file", ""),
+                    "page_number": int(meta.get("page_number", 0)),
+                    "chunk_index": int(meta.get("chunk_index", 0)),
+                    "section_title": meta.get("section_title", ""),
+                }
+            )
+        return hits
+
     def query(
         self, query_text: str, top_k: int = 5
     ) -> List[dict]:

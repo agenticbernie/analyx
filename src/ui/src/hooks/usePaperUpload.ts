@@ -66,12 +66,12 @@ export function usePaperUpload(): UsePaperUploadReturn {
 
         // ── Auto-extract path diagram ─────────────────────────
         setUIState({ isExtracting: true });
-        const extractContext = `Title: ${data.title}\nFilename: ${file.name}\nPages: ${data.page_count ?? "?"}\nChunks: ${data.chunksIndexed}`;
-        console.log("[Extract Diagram] Calling /api/v1/agent/extract-diagram for:", { paperId: data.id, context: extractContext });
+        const allPapers = useStore.getState().papers;
+        const paperIds = allPapers.map((p) => p.id);
+        console.log("[Extract Diagram] Calling /api/v1/agent/extract-diagram for:", { paperIds, newPaperId: data.id });
         try {
           const { data: diagram } = await api.post("/api/v1/agent/extract-diagram", {
-            context: extractContext,
-            paper_id: data.id,
+            paper_ids: paperIds,
           });
 
           console.log("[Extract Diagram] Response:", diagram);
