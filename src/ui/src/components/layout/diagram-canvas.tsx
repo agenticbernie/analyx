@@ -31,6 +31,7 @@ import { Play, Download, LayoutGrid } from "lucide-react";
 import { nodeTypes } from "@/components/diagram/nodeTypes";
 import { getLayoutedElements } from "@/components/diagram/layout";
 import { useAnalyze } from "@/hooks/useApi";
+import { useToastStore } from "@/store/toastStore";
 
 let edgeCounter = 0;
 
@@ -152,12 +153,42 @@ function DiagramCanvasInner() {
   );
 
   const analyzeMutation = useAnalyze();
+  const addToast = useToastStore((s) => s.addToast);
+
+  const pathDiagramNodes = useStore((s) => s.pathDiagram.nodes);
+  const pathDiagramEdges = useStore((s) => s.pathDiagram.edges);
+  const canAnalyze = pathDiagramNodes.length > 0 && pathDiagramEdges.length > 0;
+  const hasDepVar = pathDiagramNodes.some((n) => n.type === "DEPENDENT");
+
+  let disableReason = "";
+  if (analyzeMutation.isPending) {
+    disableReason = "Analysis is running...";
+  } else if (pathDiagramNodes.length === 0 && pathDiagramEdges.length === 0) {
+    disableReason = "Add variables and connect them with hypotheses to run analysis";
+  } else if (pathDiagramNodes.length === 0) {
+    disableReason = "Add at least one variable to the diagram";
+  } else if (pathDiagramEdges.length === 0) {
+    disableReason = "Connect variables with hypotheses to run analysis";
+  } else if (!hasDepVar) {
+    disableReason = "Add a dependent (outcome) variable to the diagram";
+  }
+
+  console.log("[Analyze Button State]", {
+    nodes: pathDiagramNodes.length,
+    edges: pathDiagramEdges.length,
+    hasDepVar,
+    isPending: analyzeMutation.isPending,
+    canAnalyze,
+  });
 
   const handleAnalyze = useCallback(() => {
     const store = useStore.getState();
     const edges = store.pathDiagram.edges;
     const nodes = store.pathDiagram.nodes;
-    if (edges.length === 0 || nodes.length === 0) return;
+    if (edges.length === 0 || nodes.length === 0) {
+      addToast({ message: "Add variables and hypotheses to the path diagram first.", type: "info" });
+      return;
+    }
 
     const depVar = nodes.find((n) => n.type === "DEPENDENT");
     if (!depVar) return;
@@ -212,7 +243,9 @@ function DiagramCanvasInner() {
             size="sm"
             variant="outline"
             onClick={handleAnalyze}
-            disabled={analyzeMutation.isPending}
+            disabled={!canAnalyze || analyzeMutation.isPending}
+            title={disableReason}
+            className={`relative${canAnalyze && !analyzeMutation.isPending ? " animate-pulse-once" : ""}`}
           >
             <Play className="mr-1 h-3.5 w-3.5" />
             {analyzeMutation.isPending ? "Running..." : "Analyze"}
