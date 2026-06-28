@@ -21,7 +21,8 @@ RUN apt-get update -qq && apt-get install -y -qq \
 
 # ── Layer 1: dependencies (cached until requirements.txt changes) ─
 COPY apps/bernorix-api/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt && \
+    pip check --verbose
 
 # ── Layer 2: application code ────────────────────────────────────
 COPY apps/bernorix-api/app ./app

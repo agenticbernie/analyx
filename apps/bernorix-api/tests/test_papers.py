@@ -45,7 +45,10 @@ class TestUploadPaper:
             files={"file": ("test.txt", b"not a pdf", "text/plain")},
         )
         assert r.status_code == 400
-        assert "PDF" in r.json()["detail"]
+        body = r.json()
+        # structured error response
+        assert body["detail"]["error"] is True
+        assert "PDF" in body["detail"]["message"]
 
     def test_upload_rejects_empty_filename(self):
         """Empty filename produces a 422 validation error."""

@@ -8,9 +8,16 @@ from .chunker import Chunk
 from .embedding import NGramEmbeddingFunction
 
 _DEFAULT_COLLECTION = "bernorix_papers"
-_DEFAULT_PERSIST_DIR = os.path.join(
-    os.path.expanduser("~"), ".bernorix", "chroma_db"
+_CHROMA_PERSIST_DIR = os.environ.get(
+    "CHROMA_PERSIST_DIR",
+    os.path.join(os.path.expanduser("~"), ".bernorix", "chroma_db"),
 )
+# In Docker the system ``app`` user has ``~ == /nonexistent`` which is not
+# writable — fall back to ``/tmp/chroma_db`` so the service doesn't crash
+# on Render free-tier or any containerised deployment.
+if not os.access(os.path.dirname(_CHROMA_PERSIST_DIR), os.W_OK):
+    _CHROMA_PERSIST_DIR = "/tmp/chroma_db"
+_DEFAULT_PERSIST_DIR = _CHROMA_PERSIST_DIR
 
 
 class VectorStore:
