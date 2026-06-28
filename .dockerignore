@@ -1,0 +1,23 @@
+# Version control
+.git
+.gitignore
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.env
+.venv/
+.benchmarks/
+.pytest_cache/
+
+# Node (frontend — deployed separately)
+node_modules/
+src/ui/
+
+# Documentation (not needed at runtime)
+docs/
+*.md
+
+# Tests (not needed at runtime)
+tests/

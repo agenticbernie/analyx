@@ -5,11 +5,9 @@ python-multipart==0.0.20  # <-- THÊM DÒNG NÀY VÀO!
 numpy==2.2.1
 scipy==1.14.1
 pandas==2.2.3
-semopy==2.7.0
 statsmodels==0.14.4
 litellm==1.59.8
-httpx==0.28.1
+httpx>=0.23.0,<0.28.0
 PyMuPDF==1.25.2
 chromadb==0.6.3
-sentence-transformers==3.4.1
 networkx==3.4.2

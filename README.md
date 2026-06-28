@@ -99,7 +99,56 @@ python -m pytest tests/ -v
 python -m pytest tests/e2e/ -v
 ```
 
-112 tests — unit, integration, and E2E — all passing in ~5 s.
+206 tests — unit, integration, and E2E — all passing.
+
+---
+
+## Deployment
+
+### Docker (local preview)
+
+```bash
+docker build -t bernorix-api -f apps/bernorix-api/Dockerfile .
+docker run -p 8000:8000 -e OPENROUTER_API_KEY=sk-or-... bernorix-api
+curl http://localhost:8000/api/v1/health
+```
+
+The Dockerfile uses `python:3.12-slim` and layers dependencies before code to cache the `pip install` layer. Pre-built wheels on PyPI mean no C compilation happens during the build — numpy/scipy/PyMuPDF install in seconds.
+
+### Render.com (production)
+
+1. Go to [dashboard.render.com](https://dashboard.render.com) → **New +** → **Web Service**
+2. Connect your GitHub repo
+3. Fill in:
+
+| Field | Value |
+|---|---|
+| **Name** | `bernorix-api` |
+| **Region** | Singapore |
+| **Branch** | `master` |
+| **Runtime** | **Docker** (not "Python") |
+| **Dockerfile Path** | `apps/bernorix-api/Dockerfile` |
+| **Plan** | Free |
+
+4. Add environment variables:
+
+| Key | Value |
+|---|---|
+| `OPENROUTER_API_KEY` | `sk-or-v1-...` |
+
+5. Click **Deploy**.
+
+Render detects the Dockerfile, builds the image, and runs `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`. The free tier spins down after 15 min of inactivity (~30 s cold start on first request).
+
+### Frontend (Vercel, recommended)
+
+```bash
+cd src/ui
+npm install
+npm run build
+```
+
+Deploy via [vercel.com/new](https://vercel.com/new) — set `NEXT_PUBLIC_API_URL` to your Render API URL.
 
 ---
 
