@@ -157,12 +157,16 @@ function DiagramCanvasInner() {
 
   const pathDiagramNodes = useStore((s) => s.pathDiagram.nodes);
   const pathDiagramEdges = useStore((s) => s.pathDiagram.edges);
+  const isExtracting = useStore((s) => s.uiState.isExtracting);
+  const csvFile = useStore((s) => s.csvFile);
   const canAnalyze = pathDiagramNodes.length > 0 && pathDiagramEdges.length > 0;
   const hasDepVar = pathDiagramNodes.some((n) => n.type === "DEPENDENT");
 
   let disableReason = "";
-  if (analyzeMutation.isPending) {
-    disableReason = "Analysis is running...";
+  if (isExtracting) {
+    disableReason = "Extracting variables from paper…";
+  } else if (analyzeMutation.isPending) {
+    disableReason = "Analysis is running…";
   } else if (pathDiagramNodes.length === 0 && pathDiagramEdges.length === 0) {
     disableReason = "Add variables and connect them with hypotheses to run analysis";
   } else if (pathDiagramNodes.length === 0) {
@@ -178,6 +182,8 @@ function DiagramCanvasInner() {
     edges: pathDiagramEdges.length,
     hasDepVar,
     isPending: analyzeMutation.isPending,
+    isExtracting,
+    csvFile: !!csvFile,
     canAnalyze,
   });
 
@@ -187,6 +193,11 @@ function DiagramCanvasInner() {
     const nodes = store.pathDiagram.nodes;
     if (edges.length === 0 || nodes.length === 0) {
       addToast({ message: "Add variables and hypotheses to the path diagram first.", type: "info" });
+      return;
+    }
+
+    if (!store.csvFile) {
+      addToast({ message: "📊 Upload survey data (CSV/Excel) to run quantitative analysis.", type: "info" });
       return;
     }
 
@@ -208,13 +219,14 @@ function DiagramCanvasInner() {
       }
     }
 
+    const storeNow = useStore.getState();
     analyzeMutation.mutate({
       method: "pls_sem",
       model_syntax: syntaxParts.join("\n"),
-      data_file_path: "",
+      data_file_path: storeNow.csvFile ?? "",
       options: {},
     });
-  }, [analyzeMutation]);
+  }, [analyzeMutation, addToast]);
 
   const handleReLayout = useCallback(() => {
     const { nodes: relayoutedNodes } = getLayoutedElements(
@@ -243,12 +255,12 @@ function DiagramCanvasInner() {
             size="sm"
             variant="outline"
             onClick={handleAnalyze}
-            disabled={!canAnalyze || analyzeMutation.isPending}
+            disabled={!canAnalyze || analyzeMutation.isPending || isExtracting}
             title={disableReason}
-            className={`relative${canAnalyze && !analyzeMutation.isPending ? " animate-pulse-once" : ""}`}
+            className={`relative${canAnalyze && !analyzeMutation.isPending && !isExtracting ? " animate-pulse-once" : ""}`}
           >
-            <Play className="mr-1 h-3.5 w-3.5" />
-            {analyzeMutation.isPending ? "Running..." : "Analyze"}
+            <Play className={`mr-1 h-3.5 w-3.5${isExtracting ? " animate-pulse" : ""}`} />
+            {isExtracting ? "Extracting…" : analyzeMutation.isPending ? "Running…" : "Analyze"}
           </Button>
           <Button size="sm" variant="ghost">
             <Download className="h-3.5 w-3.5" />
@@ -256,7 +268,15 @@ function DiagramCanvasInner() {
         </div>
       </div>
 
-      <div className="flex-1">
+      <div className="relative flex-1">
+        {isExtracting && (
+          <div className="absolute inset-0 z-50 flex items-center justify-center bg-zinc-50/80 dark:bg-zinc-900/80">
+            <div className="flex flex-col items-center gap-3">
+              <div className="h-8 w-8 animate-spin rounded-full border-4 border-zinc-200 border-t-blue-500" />
+              <p className="text-sm text-zinc-500">Extracting variables from paper…</p>
+            </div>
+          </div>
+        )}
         <ReactFlow
           nodes={nodes}
           edges={edges}

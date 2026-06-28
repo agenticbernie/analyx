@@ -17,7 +17,7 @@ from .models import (
     is_online,
     is_rate_limit_prone,
 )
-from .orchestrator import Orchestrator, orchestrator
+from .orchestrator import Orchestrator, extract_diagram_from_response, orchestrator
 from .prompts import SYSTEM_PROMPT, build_agent_prompt
 from .router import (
     DEFAULT_ROUTING,
@@ -40,6 +40,7 @@ __all__ = [
     "DEFAULT_ROUTING",
     "EXPORT_SYNTAX",
     "EXTRACT_PATH_DIAGRAM",
+    "extract_diagram_from_response",
     "FALLBACK_CHAINS",
     "MODEL_REGISTRY",
     "Orchestrator",

@@ -27,6 +27,13 @@ from app.agent import (
     strip_citation_markers,
 )
 from app.core.sdk import core
+from app.agent import (
+    EXTRACT_PATH_DIAGRAM,
+    SYSTEM_PROMPT,
+    build_agent_prompt,
+    extract_diagram_from_response,
+)
+from app.agent.orchestrator import call_llm
 
 router = APIRouter(prefix="/api/v1", tags=["analysis"])
 
@@ -175,6 +182,44 @@ class PathDiagramValidationResponse(BaseModel):
     message: str = Field(default="", description="Validation detail")
     node_count: int = Field(default=0, description="Number of nodes")
     edge_count: int = Field(default=0, description="Number of edges")
+
+
+class ExtractDiagramRequest(BaseModel):
+    context: str = Field(..., description="Paper context text to extract diagram from")
+    paper_id: str = Field(default="", description="Optional paper ID for logging")
+
+
+@router.post("/agent/extract-diagram")
+def extract_diagram(body: ExtractDiagramRequest):
+    """Extract a path diagram from paper context using the LLM.
+
+    Accepts paper context text, calls the LLM with the
+    ``extract_path_diagram`` tool, and returns validated
+    Abstract Logic JSON (nodes + edges).
+    """
+    prompt = build_agent_prompt(
+        rag_context=body.context,
+        user_query=(
+            "Extract a conceptual path diagram from the literature above. "
+            "Output ONLY the Abstract Logic JSON (nodes with roles and edges "
+            "with hypothesis labels). Never output x/y coordinates."
+        ),
+    )
+    messages: List[Dict[str, str]] = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": prompt},
+    ]
+
+    response, _log = call_llm(messages, tools=[EXTRACT_PATH_DIAGRAM])
+    diagram, error = extract_diagram_from_response(response)
+
+    if error:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Diagram extraction failed: {error}",
+        )
+
+    return diagram
 
 
 class PreprocessingRequest(BaseModel):

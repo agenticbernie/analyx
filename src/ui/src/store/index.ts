@@ -45,6 +45,7 @@ export interface UIState {
   rightPanelOpen: boolean;
   activeView: "diagram" | "results" | "chat";
   isAnalyzing: boolean;
+  isExtracting: boolean;
   integrityMode: boolean;
 }
 
@@ -72,6 +73,7 @@ interface AppStore {
   analysisResults: AnalysisResult | null;
   uiState: UIState;
   chatMessages: ChatMessage[];
+  csvFile: string | null;
 
   // Actions
   addPaper: (paper: Paper) => void;
@@ -84,6 +86,7 @@ interface AppStore {
   removeEdge: (source_id: string, target_id: string) => void;
   setAnalysisResults: (results: AnalysisResult | null) => void;
   setUIState: (state: Partial<UIState>) => void;
+  setCsvFile: (path: string | null) => void;
   addChatMessage: (msg: ChatMessage) => void;
   clearChat: () => void;
   reset: () => void;
@@ -97,6 +100,7 @@ const DEFAULT_UI: UIState = {
   rightPanelOpen: true,
   activeView: "diagram",
   isAnalyzing: false,
+  isExtracting: false,
   integrityMode: false,
 };
 const DEFAULT_CHAT_MESSAGE: ChatMessage = {
@@ -114,6 +118,7 @@ export const useStore = create<AppStore>((set) => ({
   analysisResults: null,
   uiState: DEFAULT_UI,
   chatMessages: [DEFAULT_CHAT_MESSAGE],
+  csvFile: null,
 
   addPaper: (paper) =>
     set((state) => ({ papers: [...state.papers, paper] })),
@@ -180,6 +185,8 @@ export const useStore = create<AppStore>((set) => ({
       uiState: { ...state.uiState, ...partial },
     })),
 
+  setCsvFile: (path) => set({ csvFile: path }),
+
   addChatMessage: (msg) =>
     set((state) => ({
       chatMessages: [...state.chatMessages, msg],
@@ -195,5 +202,6 @@ export const useStore = create<AppStore>((set) => ({
       analysisResults: null,
       uiState: DEFAULT_UI,
       chatMessages: [DEFAULT_CHAT_MESSAGE],
+      csvFile: null,
     }),
 }));

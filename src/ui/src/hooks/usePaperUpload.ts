@@ -24,6 +24,10 @@ export function usePaperUpload(): UsePaperUploadReturn {
   const addPaper = useStore((s) => s.addPaper);
   const addToast = useToastStore((s) => s.addToast);
 
+  const setPathDiagram = useStore((s) => s.setPathDiagram);
+  const setUIState = useStore((s) => s.setUIState);
+  const papers = useStore((s) => s.papers);
+
   const upload = useCallback(
     async (file: File) => {
       setError(null);
@@ -59,6 +63,39 @@ export function usePaperUpload(): UsePaperUploadReturn {
         };
         addPaper(paper);
         addToast({ message: "Paper uploaded successfully!", type: "success" });
+
+        // ── Auto-extract path diagram ─────────────────────────
+        setUIState({ isExtracting: true });
+        try {
+          const extractContext = `Title: ${data.title}\nFilename: ${file.name}\nPages: ${data.page_count ?? "?"}\nChunks: ${data.chunksIndexed}`;
+          const { data: diagram } = await api.post("/api/v1/agent/extract-diagram", {
+            context: extractContext,
+            paper_id: data.id,
+          });
+
+          if (diagram?.nodes?.length > 0 || diagram?.edges?.length > 0) {
+            setPathDiagram({
+              nodes: diagram.nodes ?? [],
+              edges: diagram.edges ?? [],
+            });
+            addToast({
+              message: `Extracted ${diagram.nodes.length} variables from paper.`,
+              type: "success",
+            });
+          } else {
+            addToast({
+              message: "No variables found automatically. Drag nodes to build your diagram manually.",
+              type: "info",
+            });
+          }
+        } catch {
+          addToast({
+            message: "Auto-extraction unavailable. Add variables manually on the diagram canvas.",
+            type: "info",
+          });
+        } finally {
+          setUIState({ isExtracting: false });
+        }
       } catch (err: unknown) {
         const msg =
           err instanceof Error ? err.message : "Upload failed. Please try again.";
@@ -68,7 +105,7 @@ export function usePaperUpload(): UsePaperUploadReturn {
         setIsUploading(false);
       }
     },
-    [addPaper, addToast],
+    [addPaper, addToast, setPathDiagram, setUIState],
   );
 
   return { upload, isUploading, error };

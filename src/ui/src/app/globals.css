@@ -59,3 +59,12 @@ body {
 .animate-pulse-once {
   animation: pulse-once 1s ease-out 1;
 }
+
+/* Simple opacity pulse for the extraction spinner icon */
+@keyframes pulse-icon {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+.animate-pulse {
+  animation: pulse-icon 1.5s ease-in-out infinite;
+}
