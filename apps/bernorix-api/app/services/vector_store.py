@@ -204,30 +204,45 @@ class VectorStore:
 
     # ── Reads ─────────────────────────────────────────────────────
 
-    def get_chunks_by_source(self, source_file: str) -> List[dict]:
-        """Retrieve all chunks whose ``source_file`` metadata contains *source_file*."""
+    def get_chunks_by_source(self, source_file_substring: str) -> List[dict]:
+        """Retrieve all chunks whose ``source_file`` metadata contains *source_file_substring*.
+
+        ChromaDB's ``$contains`` operator works on arrays, not strings — it
+        raises a validation error when used on a string field and falls into
+        the ``except`` trap. Instead we fetch all chunks and filter in pure
+        Python. Fast because the collection is in-memory.
+
+        Returns a list of dicts with keys ``id``, ``text``, ``source_file``,
+        ``page_number``, ``chunk_index``, ``section_title``.
+        """
         try:
-            results = self._collection.get(
-                where={"source_file": {"$contains": source_file}},
-            )
-        except Exception:
+            all_data = self._collection.get()
+        except Exception as exc:
+            logger.exception("Failed to fetch all chunks: %s", exc)
+            return []
+
+        if not all_data or not all_data.get("ids"):
             return []
 
         hits: List[dict] = []
-        if not results or not results.get("ids"):
-            return hits
+        ids = all_data["ids"]
+        documents = all_data.get("documents", [])
+        metadatas = all_data.get("metadatas", [])
 
-        for i in range(len(results["ids"])):
-            meta = results["metadatas"][i] if results.get("metadatas") else {}
-            hits.append(
-                {
-                    "text": results["documents"][i] if results.get("documents") else "",
-                    "source_file": meta.get("source_file", ""),
-                    "page_number": int(meta.get("page_number", 0)),
-                    "chunk_index": int(meta.get("chunk_index", 0)),
-                    "section_title": meta.get("section_title", ""),
-                }
-            )
+        for i, doc_id in enumerate(ids):
+            meta = metadatas[i] if i < len(metadatas) else {}
+            sf = meta.get("source_file", "")
+            if source_file_substring in sf:
+                hits.append(
+                    {
+                        "id": doc_id,
+                        "text": documents[i] if i < len(documents) else "",
+                        "source_file": sf,
+                        "page_number": int(meta.get("page_number", 0)),
+                        "chunk_index": int(meta.get("chunk_index", 0)),
+                        "section_title": meta.get("section_title", ""),
+                    }
+                )
         return hits
 
     def query(self, query_text: str, top_k: int = 5) -> List[dict]:

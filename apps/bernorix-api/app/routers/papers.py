@@ -220,11 +220,17 @@ def delete_paper(paper_id: str):
     # Remove from in-memory vector store (all chunks with matching source_file).
     store = get_store()
     try:
-        store._collection.delete(
-            where={"source_file": {"$contains": paper_id}},
-        )
-        store._persist_to_r2()
-        logger.info("Removed chunks for paper_id=%s from vector store", paper_id)
+        chunks_to_delete = store.get_chunks_by_source(paper_id)
+        if chunks_to_delete:
+            ids_to_delete = [c["id"] for c in chunks_to_delete]
+            store._collection.delete(ids=ids_to_delete)
+            store._persist_to_r2()
+            logger.info(
+                "Removed %d chunks for paper_id=%s from vector store",
+                len(ids_to_delete), paper_id,
+            )
+        else:
+            logger.info("No chunks found to delete for paper_id=%s", paper_id)
     except Exception as exc:
         logger.exception("Failed to remove chunks for paper_id=%s", paper_id)
 
