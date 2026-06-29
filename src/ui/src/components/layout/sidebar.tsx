@@ -36,7 +36,7 @@ export function Sidebar() {
   const inputRef = useRef<HTMLInputElement>(null);
   const papers = useStore((s) => s.papers);
   const removePaper = useStore((s) => s.removePaper);
-  const { upload, isUploading } = usePaperUpload();
+  const { upload, isUploading, progress } = usePaperUpload();
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -79,6 +79,20 @@ export function Sidebar() {
           )}
         </Button>
       </div>
+
+      {isUploading && progress && (
+        <div className="px-4 pb-2">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-700">
+            <div
+              className="h-full rounded-full bg-blue-500 transition-all duration-500 ease-out"
+              style={{ width: `${Math.min(100, progress.percent)}%` }}
+            />
+          </div>
+          <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+            {progress.label}
+          </p>
+        </div>
+      )}
 
       <Separator />
 

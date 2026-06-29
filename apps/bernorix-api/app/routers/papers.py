@@ -1,9 +1,11 @@
 """PDF upload and ingestion endpoints — backed by Cloudflare R2."""
 
+import asyncio
 import json
 import logging
 import os
 import tempfile
+import time
 import uuid
 from datetime import datetime, timezone
 
@@ -29,6 +31,24 @@ MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
 _R2_PAPERS_PREFIX = "papers"
 
 
+# ── Dynamic timeout formulas ─────────────────────────────────────
+
+def calc_chunking_timeout(file_size_bytes: int) -> float:
+    """Group 2: chunking & embedding timeout.
+
+    Base 60s for ≤0.4 MB. Add 20s per extra 0.1 MB. Cap at 300 s.
+    """
+    base_sec = 60.0
+    threshold = 419_430  # ~0.4 MB
+    step = 104_857      # ~0.1 MB
+    penalty = 20.0
+    max_sec = 300.0
+    if file_size_bytes <= threshold:
+        return base_sec
+    extra = (file_size_bytes - threshold + step - 1) // step
+    return min(base_sec + extra * penalty, max_sec)
+
+
 def _structured_error(
     status_code: int,
     message: str,
@@ -50,6 +70,114 @@ def _metadata_r2_key(paper_id: str) -> str:
     return f"{_R2_PAPERS_PREFIX}/{paper_id}/metadata.json"
 
 
+# ── Processing pipeline (runs in a thread) ───────────────────────
+
+def _run_processing(
+    tmp_path: str,
+    filename: str,
+    paper_id: str,
+    r2_key: str,
+    total_read: int,
+) -> dict:
+    """Sync PDF processing pipeline — parse, chunk, index, persist metadata.
+
+    Designed to run via ``asyncio.to_thread`` so the async handler can
+    enforce a dynamic timeout on it.
+    """
+    source_path = tmp_path
+
+    # Upload PDF to R2 (skip if R2 not configured).
+    if _R2_ENABLED:
+        if not r2_key:  # safety: caller should have set it
+            r2_key = _pdf_r2_key(paper_id, filename)
+        with open(tmp_path, "rb") as f:
+            pdf_bytes = f.read()
+        if not upload_fileobj(pdf_bytes, r2_key):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=_structured_error(
+                    503, "Storage unavailable, please retry.", "R2 upload failed.",
+                ),
+            )
+        logger.info("Uploaded PDF to R2: key=%s size=%d", r2_key, total_read)
+        source_path = r2_key
+
+    # Parse PDF from temp file.
+    try:
+        doc = parse_pdf(tmp_path)
+    except Exception as exc:
+        logger.exception("Failed to parse PDF: %s", filename)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=_structured_error(
+                422,
+                "Failed to parse PDF. The file may be corrupted or scanned.",
+                str(exc),
+            ),
+        )
+
+    # Chunk & index.
+    try:
+        all_chunks: list[Chunk] = []
+        for page in doc.pages:
+            text = "\n".join(page.text_blocks)
+            all_chunks.extend(
+                chunk_by_sections(
+                    text,
+                    source_file=source_path,
+                    page_number=page.number,
+                )
+            )
+        vector_store = get_store()
+        vector_store.add_chunks(all_chunks)
+    except Exception as exc:
+        logger.exception("Failed to chunk or index PDF: %s", paper_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_structured_error(
+                500, "Failed to chunk or index the PDF.", str(exc),
+            ),
+        )
+
+    # Build & persist metadata.
+    metadata = {
+        "id": paper_id,
+        "title": doc.title or filename,
+        "filename": filename,
+        "page_count": len(doc.pages),
+        "chunksIndexed": len(all_chunks),
+        "uploadedAt": datetime.now(timezone.utc).isoformat(),
+    }
+    if _R2_ENABLED:
+        metadata["r2_key"] = r2_key
+        meta_ok = upload_fileobj(
+            json.dumps(metadata, ensure_ascii=False).encode("utf-8"),
+            _metadata_r2_key(paper_id),
+        )
+        if not meta_ok:
+            logger.error("Failed to upload metadata to R2 for paper %s", paper_id)
+
+    return metadata
+
+
+# ── Partial timeout response ────────────────────────────────────
+
+def _partial_metadata(paper_id: str, filename: str, timeout_sec: float) -> dict:
+    """Return a partial result when processing times out."""
+    logger.warning("Returning partial metadata for paper %s (timeout=%.0fs)", paper_id, timeout_sec)
+    return {
+        "id": paper_id,
+        "title": filename,
+        "filename": filename,
+        "page_count": 0,
+        "chunksIndexed": 0,
+        "uploadedAt": datetime.now(timezone.utc).isoformat(),
+        "warning": f"Processing timed out after {int(timeout_sec)}s. Try again or use a smaller file.",
+    }
+
+
+# ── Upload endpoint ─────────────────────────────────────────────
+
 @router.post("/papers/upload")
 async def upload_paper(request: Request, file: UploadFile = File(...)) -> dict:
     """Upload a PDF to R2, parse it, chunk it, and index into the vector store.
@@ -57,7 +185,13 @@ async def upload_paper(request: Request, file: UploadFile = File(...)) -> dict:
     The PDF file is streamed to a temporary file for parsing, then
     uploaded to R2 for persistent storage. The temp file is removed
     after processing.
+
+    Processing runs with a dynamic timeout (``X-Processing-Timeout``
+    response header) calculated from the actual file size, so the
+    frontend can adapt its own timeout accordingly.
     """
+    _t_start = time.monotonic()
+
     # ── Validation ───────────────────────────────────────────────
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(
@@ -69,7 +203,6 @@ async def upload_paper(request: Request, file: UploadFile = File(...)) -> dict:
             ),
         )
 
-    # When R2 is configured, check bucket health before accepting uploads.
     if _R2_ENABLED and not ensure_bucket():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -82,13 +215,15 @@ async def upload_paper(request: Request, file: UploadFile = File(...)) -> dict:
 
     paper_id = uuid.uuid4().hex[:12]
 
-    # ── Stream to temp file (avoid OOM on 512 MB Render containers) ─
+    # ── Stream to temp file ──────────────────────────────────────
     total_read = 0
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
-    r2_key = ""
+    r2_key = _pdf_r2_key(paper_id, file.filename) if _R2_ENABLED else ""
+    _stream_time = 0.0
+
     try:
         while True:
-            chunk = await file.read(64 * 1024)  # 64 KB
+            chunk = await file.read(64 * 1024)
             if not chunk:
                 break
             total_read += len(chunk)
@@ -105,89 +240,45 @@ async def upload_paper(request: Request, file: UploadFile = File(...)) -> dict:
                 )
             tmp.write(chunk)
         tmp.close()
+        _stream_time = time.monotonic() - _t_start
 
-        source_path = tmp.name
+        # ── Calculate dynamic chunking timeout ────────────────────
+        chunking_timeout = calc_chunking_timeout(total_read)
+        request.state.processing_timeout = chunking_timeout  # for middleware if needed
 
-        # ── Upload PDF to R2 (skip if R2 not configured) ─────────
-        if _R2_ENABLED:
-            r2_key = _pdf_r2_key(paper_id, file.filename)
-            with open(tmp.name, "rb") as f:
-                pdf_bytes = f.read()
-
-            if not upload_fileobj(pdf_bytes, r2_key):
-                os.unlink(tmp.name)
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=_structured_error(
-                        503,
-                        "Storage unavailable, please retry.",
-                        "R2 upload failed.",
-                    ),
-                )
-            logger.info("Uploaded PDF to R2: key=%s size=%d", r2_key, total_read)
-            source_path = r2_key  # use R2 key as chunk source identifier
-
-        # ── Parse PDF from temp file ─────────────────────────────
+        # ── Run processing in thread with timeout ────────────────
         try:
-            doc = parse_pdf(tmp.name)
-        except Exception as exc:
-            logger.exception("Failed to parse PDF: %s", file.filename)
-            os.unlink(tmp.name)
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=_structured_error(
-                    422,
-                    "Failed to parse PDF. The file may be corrupted or scanned.",
-                    str(exc),
+            metadata = await asyncio.wait_for(
+                asyncio.to_thread(
+                    _run_processing,
+                    tmp.name,
+                    file.filename,
+                    paper_id,
+                    r2_key,
+                    total_read,
                 ),
+                timeout=chunking_timeout,
             )
+        except asyncio.TimeoutError:
+            metadata = _partial_metadata(paper_id, file.filename, chunking_timeout)
 
-        # ── Chunk & index ────────────────────────────────────────
-        try:
-            all_chunks: list[Chunk] = []
-            for page in doc.pages:
-                text = "\n".join(page.text_blocks)
-                all_chunks.extend(
-                    chunk_by_sections(
-                        text,
-                        source_file=source_path,
-                        page_number=page.number,
-                    )
-                )
+        # ── Log timing ───────────────────────────────────────────
+        elapsed = time.monotonic() - _t_start
+        logger.info(
+            "Upload %s: size=%d stream=%.1fs total=%.1fs expected=%.1fs %s",
+            paper_id,
+            total_read,
+            _stream_time,
+            elapsed,
+            chunking_timeout,
+            "(timeout)" if metadata.get("warning") else "",
+        )
 
-            vector_store = get_store()
-            vector_store.add_chunks(all_chunks)
-        except Exception as exc:
-            logger.exception("Failed to chunk or index PDF: %s", paper_id)
-            os.unlink(tmp.name)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=_structured_error(
-                    500,
-                    "Failed to chunk or index the PDF.",
-                    str(exc),
-                ),
-            )
-
-        # ── Build response metadata ──────────────────────────────
-        metadata = {
-            "id": paper_id,
-            "title": doc.title or file.filename,
-            "filename": file.filename,
-            "page_count": len(doc.pages),
-            "chunksIndexed": len(all_chunks),
-            "uploadedAt": datetime.now(timezone.utc).isoformat(),
-        }
-        if _R2_ENABLED:
-            metadata["r2_key"] = r2_key
-            meta_ok = upload_fileobj(
-                json.dumps(metadata, ensure_ascii=False).encode("utf-8"),
-                _metadata_r2_key(paper_id),
-            )
-            if not meta_ok:
-                logger.error("Failed to upload metadata to R2 for paper %s", paper_id)
-
-        return metadata
+        from fastapi.responses import JSONResponse
+        return JSONResponse(
+            content=metadata,
+            headers={"X-Processing-Timeout": str(round(chunking_timeout, 1))},
+        )
 
     except HTTPException:
         raise

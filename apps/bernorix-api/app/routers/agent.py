@@ -4,7 +4,9 @@ All endpoints are registered under ``/api/v1/agent/`` from the
 ``include_router()`` call in ``main.py``.
 """
 
+import asyncio
 import logging
+import time
 from typing import Dict, List
 
 from fastapi import APIRouter
@@ -21,6 +23,25 @@ from app.services.vector_store import get_store
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["agent"])
+
+
+# ── Dynamic timeout formulas ─────────────────────────────────────
+
+def calc_analysis_timeout(context_char_count: int) -> float:
+    """Group 3: analysis & output timeout.
+
+    Base 8s for ≤0.5 MB of context text. Add 3s per extra 0.2 MB.
+    Cap at 120 s so the frontend never hangs indefinitely.
+    """
+    base_sec = 8.0
+    threshold = 524_288   # 0.5 MB in characters (rough proxy)
+    step = 209_715        # 0.2 MB
+    penalty = 3.0
+    max_sec = 120.0
+    if context_char_count <= threshold:
+        return base_sec
+    extra = (context_char_count - threshold + step - 1) // step
+    return min(base_sec + extra * penalty, max_sec)
 
 
 class ExtractDiagramRequest(BaseModel):
@@ -53,7 +74,7 @@ def _retrieve_paper_context(paper_ids: List[str]) -> str:
 
 
 @router.post("/extract-diagram")
-def extract_diagram(body: ExtractDiagramRequest):
+async def extract_diagram(body: ExtractDiagramRequest):
     """Extract a path diagram from uploaded papers using the LLM.
 
     Accepts a list of paper IDs, retrieves their content from the
@@ -64,7 +85,12 @@ def extract_diagram(body: ExtractDiagramRequest):
     If extraction fails for any reason, returns an empty diagram
     with a ``warning`` field so the frontend never sees an HTTP
     error.
+
+    Processing runs with a dynamic analysis timeout calculated from
+    the total context size retrieved.
     """
+    _t0 = time.monotonic()
+
     context = _retrieve_paper_context(body.paper_ids)
     if not context:
         return {
@@ -72,6 +98,15 @@ def extract_diagram(body: ExtractDiagramRequest):
             "edges": [],
             "warning": "Could not retrieve paper content from the knowledge base.",
         }
+
+    # Calculate dynamic analysis timeout based on context size.
+    context_chars = len(context)
+    analysis_timeout = calc_analysis_timeout(context_chars)
+    logger.info(
+        "extract-diagram: context=%d chars, analysis_timeout=%.1fs",
+        context_chars,
+        analysis_timeout,
+    )
 
     prompt = build_agent_prompt(
         rag_context=context,
@@ -87,8 +122,19 @@ def extract_diagram(body: ExtractDiagramRequest):
     ]
 
     try:
-        response, _log = call_llm(messages, tools=[EXTRACT_PATH_DIAGRAM])
+        response, _log = await asyncio.wait_for(
+            asyncio.to_thread(call_llm, messages, [EXTRACT_PATH_DIAGRAM]),
+            timeout=analysis_timeout,
+        )
         diagram, error = extract_diagram_from_response(response)
+
+        elapsed = time.monotonic() - _t0
+        logger.info(
+            "extract-diagram: elapsed=%.1fs timeout=%.1fs success=%s",
+            elapsed,
+            analysis_timeout,
+            not error,
+        )
 
         if error:
             logger.warning("Diagram extraction returned error: %s", error)
@@ -99,6 +145,19 @@ def extract_diagram(body: ExtractDiagramRequest):
             }
 
         return diagram
+    except asyncio.TimeoutError:
+        elapsed = time.monotonic() - _t0
+        logger.warning(
+            "extract-diagram timed out after %.1fs (timeout=%.1fs)",
+            elapsed,
+            analysis_timeout,
+        )
+        return {
+            "nodes": [],
+            "edges": [],
+            "warning": f"AI extraction timed out after {int(analysis_timeout)}s. "
+            "Try with fewer papers or smaller files.",
+        }
     except Exception as exc:
         logger.exception("Diagram extraction raised exception")
         return {

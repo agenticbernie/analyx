@@ -46,7 +46,8 @@ app.add_middleware(
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=["*", "X-Upload-Timeout", "X-Requested-With"],
+    expose_headers=["X-Processing-Timeout", "X-Actual-Timeout"],
 )
 
 app.include_router(agent_router, prefix="/api/v1/agent", tags=["agent"])
