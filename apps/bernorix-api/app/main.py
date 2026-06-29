@@ -1,7 +1,12 @@
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.routing import APIRoute
 
 from app.routers import agent_router, analysis_router, health_router, models_router, papers_router
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="Bernorix Agent API",
@@ -9,6 +14,20 @@ app = FastAPI(
     description="AI-native statistical analysis engine. "
     "All math is executed natively via numpy/scipy — never by an LLM.",
 )
+
+
+@app.on_event("startup")
+def _log_registered_routes():
+    """Emit every registered route + method at startup for debugging."""
+    for r in app.routes:
+        if isinstance(r, APIRoute):
+            logger.info(
+                "route: %s %s -> %s",
+                ",".join(sorted(r.methods - {"HEAD", "OPTIONS"})),
+                r.path,
+                r.endpoint.__name__,
+            )
+
 
 # CORS — allow only the known frontend origins.
 #

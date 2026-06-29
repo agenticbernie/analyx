@@ -53,6 +53,12 @@ export function usePaperUpload(): UsePaperUploadReturn {
         const form = new FormData();
         form.append("file", file);
 
+        // Log the FormData entries for debugging.
+        console.log("[Upload] FormData entries:");
+        for (const [k, v] of form.entries()) {
+          console.log(`  ${k}:`, v instanceof File ? `File(name=${v.name}, size=${v.size}, type=${v.type})` : v);
+        }
+
         const { data } = await api.post("/api/v1/papers/upload", form);
 
         const paper: Paper = {
@@ -69,6 +75,7 @@ export function usePaperUpload(): UsePaperUploadReturn {
         const allPapers = useStore.getState().papers;
         const paperIds = allPapers.map((p) => p.id);
         console.log("[Extract Diagram] Calling /api/v1/agent/extract-diagram for:", { paperIds, newPaperId: data.id });
+        console.log("[Extract Diagram] POST body:", JSON.stringify({ paper_ids: paperIds }));
         try {
           const { data: diagram } = await api.post("/api/v1/agent/extract-diagram", {
             paper_ids: paperIds,

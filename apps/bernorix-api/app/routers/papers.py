@@ -237,9 +237,22 @@ def delete_paper(paper_id: str):
     return None
 
 
+RESERVED_PAPER_IDS = {"upload", "list", "new", "create"}
+
+
 @router.get("/papers/{paper_id}")
 def get_paper_metadata(paper_id: str):
     """Retrieve paper metadata from R2 (or return a stub if R2 is off)."""
+    if paper_id in RESERVED_PAPER_IDS or not paper_id.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_structured_error(
+                400,
+                "Invalid paper_id.",
+                f"'{paper_id}' is a reserved path segment. "
+                "Use POST /api/v1/papers/upload to upload a paper.",
+            ),
+        )
     if not _R2_ENABLED:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
