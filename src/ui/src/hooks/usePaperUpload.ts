@@ -10,6 +10,7 @@ const api = axios.create({
 });
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
+const EXTRACT_DIAGRAM_TIMEOUT_MS = 180_000; // 3 minutes
 
 // ── Dynamic timeout formulas ────────────────────────────────────
 
@@ -43,18 +44,6 @@ function calcChunkingTimeout(fileSizeBytes: number): number {
 /** Total upload request timeout: transfer time + backend processing time. */
 function calcTotalUploadTimeout(fileSizeBytes: number): number {
   return calcUploadTransferTimeout(fileSizeBytes) + calcChunkingTimeout(fileSizeBytes);
-}
-
-/** Group 3: Analysis & output timeout (post-chunking).
- *  Base 8s for ≤0.5 MB context. Add 3s per extra 0.2 MB. */
-function calcAnalysisTimeout(contextBytes: number): number {
-  const BASE_MS = 8000;
-  const THRESHOLD = 524_288;   // 0.5 MB
-  const STEP = 209_715;        // 0.2 MB
-  const PENALTY_MS = 3000;
-  if (contextBytes <= THRESHOLD) return BASE_MS;
-  const extra = Math.ceil((contextBytes - THRESHOLD) / STEP);
-  return BASE_MS + extra * PENALTY_MS;
 }
 
 // ── Helpers ─────────────────────────────────────────────────────
@@ -112,20 +101,20 @@ export function usePaperUpload(): UsePaperUploadReturn {
       // ── Calculate dynamic timeouts ──────────────────────────
       const uploadTimeout = calcTotalUploadTimeout(file.size);
       const uploadTransferOnly = calcUploadTransferTimeout(file.size);
-      const analysisTimeout = calcAnalysisTimeout(file.size);
+      const extractionTimeout = EXTRACT_DIAGRAM_TIMEOUT_MS;
 
       // ── Start progress tracking ─────────────────────────────
       setIsUploading(true);
       t0.current = Date.now();
       setProgress({
-        estimatedMs: uploadTimeout + analysisTimeout,
+        estimatedMs: uploadTimeout + extractionTimeout,
         elapsedMs: 0,
         percent: 0,
         label: "Uploading & processing...",
       });
       progressInterval.current = setInterval(() => {
         const elapsed = Date.now() - t0.current;
-        const estimatedTotal = uploadTimeout + analysisTimeout;
+        const estimatedTotal = uploadTimeout + extractionTimeout;
         const pct = Math.min(99, Math.round((elapsed / estimatedTotal) * 100));
         setProgress((prev) =>
           prev
@@ -143,7 +132,7 @@ export function usePaperUpload(): UsePaperUploadReturn {
       }, 500);
 
       // ── Log payload ─────────────────────────────────────────
-      console.log("[Upload] file size:", file.size, "uploadTimeout(total):", uploadTimeout, "uploadTransfer:", uploadTransferOnly, "analysisTimeout:", analysisTimeout);
+      console.log("[Upload] file size:", file.size, "uploadTimeout(total):", uploadTimeout, "uploadTransfer:", uploadTransferOnly, "extractionTimeout:", extractionTimeout);
       const form = new FormData();
       form.append("file", file);
       for (const [k, v] of form.entries()) {
@@ -180,20 +169,19 @@ export function usePaperUpload(): UsePaperUploadReturn {
 
         // ── Update progress for analysis phase ────────────────
         setProgress((prev) =>
-          prev ? { ...prev, label: `Extracting diagram… ~${formatDuration(analysisTimeout)}` } : prev,
+          prev ? { ...prev, label: `Extracting diagram… ~${formatDuration(extractionTimeout)}` } : prev,
         );
 
         // ── Auto-extract path diagram ─────────────────────────
         setUIState({ isExtracting: true });
-        const allPapers = useStore.getState().papers;
-        const paperIds = allPapers.map((p) => p.id);
+        const paperIds = [paper.id];
         console.log("[Extract Diagram] POST body:", JSON.stringify({ paper_ids: paperIds }));
 
         try {
           const { data: diagram } = await api.post(
             "/api/v1/agent/extract-diagram",
             { paper_ids: paperIds },
-            { timeout: analysisTimeout },
+            { timeout: extractionTimeout },
           );
 
           console.log("[Extract Diagram] Response:", diagram);
@@ -219,8 +207,12 @@ export function usePaperUpload(): UsePaperUploadReturn {
           }
         } catch (err) {
           console.error("[Extract Diagram] Network error:", err);
+          const isExtractionTimeout =
+            err instanceof axios.AxiosError && err.code === "ECONNABORTED";
           addToast({
-            message: "Auto-extraction unavailable. Add variables manually on the diagram canvas.",
+            message: isExtractionTimeout
+              ? "Extraction is taking longer than expected. Please wait..."
+              : "Auto-extraction unavailable. Add variables manually on the diagram canvas.",
             type: "info",
           });
         } finally {

@@ -82,7 +82,7 @@ def test_extract_diagram_passes_tool_definition_as_tools(monkeypatch):
     fake_orchestrator.extract_diagram_from_response = extract_diagram_from_response
 
     monkeypatch.setitem(sys.modules, "app.agent.orchestrator", fake_orchestrator)
-    monkeypatch.setattr("app.routers.agent._retrieve_paper_context", lambda _paper_ids: "research context")
+    monkeypatch.setattr("app.routers.agent._retrieve_paper_context", lambda _paper_ids: ("research context", 1))
 
     response = request(
         "POST",

@@ -6,7 +6,7 @@ All endpoints are registered under ``/api/v1/agent/`` from the
 
 import logging
 import time
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
@@ -43,20 +43,22 @@ class ExtractDiagramRequest(BaseModel):
     )
 
 
-def _retrieve_paper_context(paper_ids: List[str]) -> str:
+def _retrieve_paper_context(paper_ids: List[str]) -> Tuple[str, int]:
     """Retrieve concatenated chunk text for the given paper IDs.
 
-    Queries the vector store using the local filename convention
-    ``{paper_id}_*`` and joins all matching chunks into a single
-    context string.
+    Queries the vector store by exact ``paper_id`` metadata and joins all
+    matching chunks into a single context string.
     """
     from app.services.vector_store import get_store
 
     store = get_store()
     parts: List[str] = []
+    chunks_found_count = 0
 
     for pid in paper_ids:
         chunks = store.get_chunks_by_source(pid)
+        chunks_found_count += len(chunks)
+        logger.info("extract-diagram: paper_id=%s chunks_found_count=%d", pid, len(chunks))
         if not chunks:
             logger.info("No chunks found for paper_id=%s", pid)
             continue
@@ -65,7 +67,7 @@ def _retrieve_paper_context(paper_ids: List[str]) -> str:
         parts.append(header)
         parts.extend(texts)
 
-    return "\n\n".join(parts) if parts else ""
+    return ("\n\n".join(parts) if parts else "", chunks_found_count)
 
 
 @router.post("/extract-diagram")
@@ -85,9 +87,17 @@ async def extract_diagram(body: ExtractDiagramRequest):
     size; the LLM client enforces its own provider timeout.
     """
     _t0 = time.monotonic()
+    logger.info("extract-diagram: incoming paper_ids=%s", body.paper_ids)
 
-    context = _retrieve_paper_context(body.paper_ids)
+    context, chunks_found_count = _retrieve_paper_context(body.paper_ids)
     if not context:
+        elapsed_ms = (time.monotonic() - _t0) * 1000.0
+        logger.info(
+            "extract-diagram: paper_ids=%s chunks_found_count=%d total_context_chars=0 elapsed_ms=%.1f",
+            body.paper_ids,
+            chunks_found_count,
+            elapsed_ms,
+        )
         return {
             "nodes": [],
             "edges": [],
@@ -98,7 +108,9 @@ async def extract_diagram(body: ExtractDiagramRequest):
     context_chars = len(context)
     analysis_timeout = calc_analysis_timeout(context_chars)
     logger.info(
-        "extract-diagram: context=%d chars, analysis_timeout=%.1fs",
+        "extract-diagram: paper_ids=%s chunks_found_count=%d total_context_chars=%d analysis_timeout=%.1fs",
+        body.paper_ids,
+        chunks_found_count,
         context_chars,
         analysis_timeout,
     )
@@ -119,17 +131,24 @@ async def extract_diagram(body: ExtractDiagramRequest):
     try:
         from app.agent.orchestrator import call_llm, extract_diagram_from_response
 
-        response, _log = call_llm(
+        response, llm_log = call_llm(
             messages,
             tools=[EXTRACT_PATH_DIAGRAM],
         )
         diagram, error = extract_diagram_from_response(response)
 
-        elapsed = time.monotonic() - _t0
+        elapsed_ms = (time.monotonic() - _t0) * 1000.0
+        llm_model_used = getattr(llm_log, "model_used", "")
+        fallback_triggered = getattr(llm_log, "fallback_triggered", False)
         logger.info(
-            "extract-diagram: elapsed=%.1fs timeout=%.1fs success=%s",
-            elapsed,
-            analysis_timeout,
+            "extract-diagram: paper_ids=%s chunks_found_count=%d total_context_chars=%d "
+            "llm_model_used=%s fallback_triggered=%s elapsed_ms=%.1f success=%s",
+            body.paper_ids,
+            chunks_found_count,
+            context_chars,
+            llm_model_used,
+            fallback_triggered,
+            elapsed_ms,
             not error,
         )
 
@@ -143,7 +162,13 @@ async def extract_diagram(body: ExtractDiagramRequest):
 
         return diagram
     except Exception as exc:
-        logger.exception("Diagram extraction raised exception")
+        elapsed_ms = (time.monotonic() - _t0) * 1000.0
+        logger.exception(
+            "Diagram extraction raised exception paper_ids=%s chunks_found_count=%d elapsed_ms=%.1f",
+            body.paper_ids,
+            chunks_found_count,
+            elapsed_ms,
+        )
         return {
             "nodes": [],
             "edges": [],

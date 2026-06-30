@@ -184,6 +184,7 @@ class VectorStore:
             texts.append(chunk.text)
             metadatas.append(
                 {
+                    "paper_id": chunk.paper_id or "",
                     "source_file": chunk.source_file,
                     "page_number": str(chunk.page_number),
                     "chunk_index": str(chunk.chunk_index),
@@ -204,16 +205,14 @@ class VectorStore:
 
     # ── Reads ─────────────────────────────────────────────────────
 
-    def get_chunks_by_source(self, source_file_substring: str) -> List[dict]:
-        """Retrieve all chunks whose ``source_file`` metadata contains *source_file_substring*.
+    def get_chunks_by_source(self, paper_id: str) -> List[dict]:
+        """Retrieve all chunks whose ``paper_id`` metadata exactly matches.
 
-        ChromaDB's ``$contains`` operator works on arrays, not strings — it
-        raises a validation error when used on a string field and falls into
-        the ``except`` trap. Instead we fetch all chunks and filter in pure
-        Python. Fast because the collection is in-memory.
+        The method name is kept for existing call sites, but lookup no longer
+        depends on substring matching against ``source_file``.
 
         Returns a list of dicts with keys ``id``, ``text``, ``source_file``,
-        ``page_number``, ``chunk_index``, ``section_title``.
+        ``paper_id``, ``page_number``, ``chunk_index``, ``section_title``.
         """
         try:
             all_data = self._collection.get()
@@ -231,12 +230,14 @@ class VectorStore:
 
         for i, doc_id in enumerate(ids):
             meta = metadatas[i] if i < len(metadatas) else {}
+            chunk_paper_id = meta.get("paper_id", "")
             sf = meta.get("source_file", "")
-            if source_file_substring in sf:
+            if chunk_paper_id == paper_id:
                 hits.append(
                     {
                         "id": doc_id,
                         "text": documents[i] if i < len(documents) else "",
+                        "paper_id": chunk_paper_id,
                         "source_file": sf,
                         "page_number": int(meta.get("page_number", 0)),
                         "chunk_index": int(meta.get("chunk_index", 0)),
@@ -261,6 +262,7 @@ class VectorStore:
             hits.append(
                 {
                     "text": results["documents"][0][i],
+                    "paper_id": meta.get("paper_id", ""),
                     "source_file": meta.get("source_file", ""),
                     "page_number": int(meta.get("page_number", 0)),
                     "chunk_index": int(meta.get("chunk_index", 0)),

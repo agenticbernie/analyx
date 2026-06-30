@@ -10,12 +10,14 @@ class Chunk:
     page_number: int
     chunk_index: int
     section_title: Optional[str] = None
+    paper_id: Optional[str] = None
 
 
 def chunk_by_sections(
     text: str,
     source_file: str = "",
     page_number: int = 0,
+    paper_id: Optional[str] = None,
 ) -> List[Chunk]:
     """Split text into semantic chunks by section headers and paragraphs.
 
@@ -41,6 +43,7 @@ def chunk_by_sections(
                 page_number=page_number,
                 chunk_index=len(chunks),
                 section_title=current_title,
+                paper_id=paper_id,
             )
         )
 
@@ -78,6 +81,5 @@ def _is_heading(line: str) -> bool:
     ):
         return True
     return bool(_heading_pattern.match(line))
-
 
 

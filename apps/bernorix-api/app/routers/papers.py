@@ -124,6 +124,7 @@ def _run_processing(
                     text,
                     source_file=source_path,
                     page_number=page.number,
+                    paper_id=paper_id,
                 )
             )
         if not all_chunks:
@@ -313,7 +314,7 @@ def _delete_paper_sync(paper_id: str):
             ),
         )
 
-    # Remove from in-memory vector store (all chunks with matching source_file).
+    # Remove from in-memory vector store (all chunks with matching paper_id).
     from app.services.vector_store import get_store
 
     store = get_store()
