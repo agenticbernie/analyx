@@ -359,3 +359,61 @@ class TestExtractDiagramFromResponse:
         assert data is None
         assert error is not None
         assert "nodes" in error
+
+    def test_returns_provider_error_without_schema_validation_noise(self):
+        response = {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "error": True,
+                                "error_type": "timeout",
+                                "detail": "LLM call failed after 3 attempts.",
+                            }
+                        )
+                    }
+                }
+            ]
+        }
+
+        data, error = extract_diagram_from_response(response)
+
+        assert data is None
+        assert error == "LLM provider failed: LLM call failed after 3 attempts."
+
+    def test_extracts_tool_call_arguments(self):
+        response = {
+            "choices": [
+                {
+                    "message": {
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "type": "function",
+                                "function": {
+                                    "name": "extract_path_diagram",
+                                    "arguments": json.dumps(
+                                        {
+                                            "nodes": [
+                                                {
+                                                    "id": "x",
+                                                    "label": "X",
+                                                    "type": "INDEPENDENT",
+                                                }
+                                            ],
+                                            "edges": [],
+                                        }
+                                    ),
+                                },
+                            }
+                        ],
+                    }
+                }
+            ]
+        }
+
+        data, error = extract_diagram_from_response(response)
+
+        assert error is None
+        assert data["nodes"][0]["id"] == "x"

@@ -134,6 +134,28 @@ def _extract_json(text: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+def _parse_json_payload(value: Any) -> Optional[Dict[str, Any]]:
+    """Parse a JSON object from a dict or string payload."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        return _extract_json(value)
+    return None
+
+
+def _extract_diagram_candidate(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Extract a candidate diagram object from content or tool-call args."""
+    for tool_call in message.get("tool_calls") or []:
+        function = tool_call.get("function") or {}
+        if function.get("name") not in (None, "extract_path_diagram"):
+            continue
+        data = _parse_json_payload(function.get("arguments"))
+        if data is not None:
+            return data
+
+    return _parse_json_payload(message.get("content"))
+
+
 def _validate_diagram_json(data: Dict[str, Any]) -> Tuple[bool, str]:
     """Validate that *data* contains the expected path-diagram fields.
 
@@ -353,13 +375,17 @@ def extract_diagram_from_response(
         On failure ``parsed_json`` is ``None``.
     """
     try:
-        content = response["choices"][0]["message"]["content"]
+        message = response["choices"][0]["message"]
     except (KeyError, IndexError, TypeError):
         return None, "Unexpected response structure from LLM"
 
-    data = _extract_json(content)
+    data = _extract_diagram_candidate(message)
     if data is None:
         return None, "No valid JSON found in LLM response"
+
+    if data.get("error") is True:
+        detail = data.get("detail") or data.get("error_type") or "unknown LLM provider error"
+        return None, f"LLM provider failed: {detail}"
 
     valid, reason = _validate_diagram_json(data)
     if not valid:

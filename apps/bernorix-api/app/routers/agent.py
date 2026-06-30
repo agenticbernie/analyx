@@ -4,6 +4,7 @@ All endpoints are registered under ``/api/v1/agent/`` from the
 ``include_router()`` call in ``main.py``.
 """
 
+import json
 import logging
 import time
 from typing import Dict, List, Tuple
@@ -16,6 +17,15 @@ from app.agent.tools import EXTRACT_PATH_DIAGRAM
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["agent"])
+
+
+def _raw_response_preview(response: Dict, max_chars: int = 2000) -> str:
+    """Return a bounded JSON preview for validation-failure logging."""
+    try:
+        raw = json.dumps(response, default=str, ensure_ascii=False)
+    except Exception:
+        raw = str(response)
+    return raw[:max_chars]
 
 
 # ── Dynamic timeout formulas ─────────────────────────────────────
@@ -154,6 +164,10 @@ async def extract_diagram(body: ExtractDiagramRequest):
 
         if error:
             logger.warning("Diagram extraction returned error: %s", error)
+            logger.info(
+                "extract-diagram: raw_llm_response_preview=%s",
+                _raw_response_preview(response),
+            )
             return {
                 "nodes": [],
                 "edges": [],
