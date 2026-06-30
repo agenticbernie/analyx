@@ -76,8 +76,8 @@ class SPSS_Descriptive_Engine(StatisticalEngine):
         col_names = numeric_df.columns.tolist()
         n_cols = data.shape[1]
 
-        mean = np.mean(data, axis=0)
-        var = np.var(data, axis=0, ddof=1)
+        mean = np.nanmean(data, axis=0)
+        var = np.nanvar(data, axis=0, ddof=1)
         std = np.sqrt(var)
         n_valid = np.sum(~np.isnan(data), axis=0)
 
@@ -85,7 +85,7 @@ class SPSS_Descriptive_Engine(StatisticalEngine):
         kurtosis = sp_stats.kurtosis(data, axis=0, nan_policy="omit")
         min_vals = np.nanmin(data, axis=0)
         max_vals = np.nanmax(data, axis=0)
-        q = np.percentile(data, percentiles, axis=0)
+        q = np.nanpercentile(data, percentiles, axis=0)
 
         coefficients: Dict[str, float] = {}
         fit_indices: Dict[str, float] = {}
@@ -110,11 +110,16 @@ class SPSS_Descriptive_Engine(StatisticalEngine):
 
         p_values: Dict[str, float] = {}
         if n_cols > 1 and total_n > 3:
-            corr_matrix = np.corrcoef(data, rowvar=False)
             for i in range(n_cols):
                 for j in range(i + 1, n_cols):
-                    r = corr_matrix[i, j]
-                    n_eff = int(min(n_valid[i], n_valid[j]))
+                    pair = data[:, [i, j]]
+                    pair = pair[~np.isnan(pair).any(axis=1)]
+                    n_eff = int(pair.shape[0])
+                    if n_eff < 3:
+                        continue
+                    r = float(np.corrcoef(pair, rowvar=False)[0, 1])
+                    if np.isnan(r):
+                        continue
                     t_stat = r * np.sqrt((n_eff - 2) / max(1 - r * r, 1e-15))
                     p_val = 2.0 * (1.0 - sp_stats.t.cdf(abs(t_stat), n_eff - 2))
                     label = f"{col_names[i]}_vs_{col_names[j]}_p"

@@ -65,13 +65,13 @@ _MODEL_BY_ID: dict[str, dict] = {m["id"]: m for m in MODEL_DISPLAY}
 
 
 @router.get("/models")
-def list_models() -> List[dict]:
+async def list_models() -> List[dict]:
     """Return the full enriched model registry with display metadata."""
     return MODEL_DISPLAY
 
 
 @router.get("/models/recommend")
-def recommend_model(task_type: str = Query("chat")) -> dict:
+async def recommend_model(task_type: str = Query("chat")) -> dict:
     """Return the recommended model for a given task type."""
     model_id = TASK_PRIMARY_MAP.get(
         task_type,

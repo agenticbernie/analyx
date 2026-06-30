@@ -4,7 +4,6 @@ All endpoints are registered under ``/api/v1/agent/`` from the
 ``include_router()`` call in ``main.py``.
 """
 
-import asyncio
 import logging
 import time
 from typing import Dict, List
@@ -12,14 +11,8 @@ from typing import Dict, List
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-from app.agent import (
-    EXTRACT_PATH_DIAGRAM,
-    SYSTEM_PROMPT,
-    build_agent_prompt,
-    extract_diagram_from_response,
-)
-from app.agent.orchestrator import call_llm
-from app.services.vector_store import get_store
+from app.agent.prompts import SYSTEM_PROMPT, build_agent_prompt
+from app.agent.tools import EXTRACT_PATH_DIAGRAM
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["agent"])
@@ -57,6 +50,8 @@ def _retrieve_paper_context(paper_ids: List[str]) -> str:
     ``{paper_id}_*`` and joins all matching chunks into a single
     context string.
     """
+    from app.services.vector_store import get_store
+
     store = get_store()
     parts: List[str] = []
 
@@ -86,8 +81,8 @@ async def extract_diagram(body: ExtractDiagramRequest):
     with a ``warning`` field so the frontend never sees an HTTP
     error.
 
-    Processing runs with a dynamic analysis timeout calculated from
-    the total context size retrieved.
+    A dynamic analysis timeout budget is logged from the total context
+    size; the LLM client enforces its own provider timeout.
     """
     _t0 = time.monotonic()
 
@@ -122,9 +117,11 @@ async def extract_diagram(body: ExtractDiagramRequest):
     ]
 
     try:
-        response, _log = await asyncio.wait_for(
-            asyncio.to_thread(call_llm, messages, [EXTRACT_PATH_DIAGRAM]),
-            timeout=analysis_timeout,
+        from app.agent.orchestrator import call_llm, extract_diagram_from_response
+
+        response, _log = call_llm(
+            messages,
+            tools=[EXTRACT_PATH_DIAGRAM],
         )
         diagram, error = extract_diagram_from_response(response)
 
@@ -145,19 +142,6 @@ async def extract_diagram(body: ExtractDiagramRequest):
             }
 
         return diagram
-    except asyncio.TimeoutError:
-        elapsed = time.monotonic() - _t0
-        logger.warning(
-            "extract-diagram timed out after %.1fs (timeout=%.1fs)",
-            elapsed,
-            analysis_timeout,
-        )
-        return {
-            "nodes": [],
-            "edges": [],
-            "warning": f"AI extraction timed out after {int(analysis_timeout)}s. "
-            "Try with fewer papers or smaller files.",
-        }
     except Exception as exc:
         logger.exception("Diagram extraction raised exception")
         return {

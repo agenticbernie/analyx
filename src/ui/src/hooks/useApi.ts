@@ -9,7 +9,7 @@ const api = axios.create({
 });
 
 export interface AnalysisRequestPayload {
-  method: "pls_sem" | "cb_sem" | "efa" | "cfa" | "descriptive";
+  method: "pls_sem" | "cb_sem" | "descriptive";
   model_syntax: string;
   data_file_path: string;
   options?: Record<string, unknown>;
@@ -99,7 +99,7 @@ export function useAnalyzeWithRetry() {
 
   return useMutation({
     mutationFn: (payload: {
-      method: string;
+      method: AnalysisRequestPayload["method"];
       model_syntax: string;
       data_file_path: string;
       max_retries?: number;

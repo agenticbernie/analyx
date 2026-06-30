@@ -1,26 +1,35 @@
 """Tests for the model listing and recommendation endpoints."""
 
-from fastapi.testclient import TestClient
+import asyncio
+
+import httpx
 
 from app.main import app
 
-client = TestClient(app)
+
+def request(method: str, path: str, **kwargs):
+    async def _request():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.request(method, path, **kwargs)
+
+    return asyncio.run(_request())
 
 
 class TestListModels:
 
     def test_list_returns_200(self):
-        r = client.get("/api/v1/models")
+        r = request("GET", "/api/v1/models")
         assert r.status_code == 200
 
     def test_list_returns_array(self):
-        r = client.get("/api/v1/models")
+        r = request("GET", "/api/v1/models")
         data = r.json()
         assert isinstance(data, list)
         assert len(data) == 4
 
     def test_each_model_has_required_fields(self):
-        r = client.get("/api/v1/models")
+        r = request("GET", "/api/v1/models")
         for m in r.json():
             assert "id" in m
             assert "name" in m
@@ -31,13 +40,13 @@ class TestListModels:
             assert "tag" in m
 
     def test_tier1_power_models_have_context_length(self):
-        r = client.get("/api/v1/models")
+        r = request("GET", "/api/v1/models")
         for m in r.json():
             if m["tier"] == "power":
                 assert m["context_length"] is not None, f"{m['name']} missing context_length"
 
     def test_tier2_safety_net_may_have_null_context(self):
-        r = client.get("/api/v1/models")
+        r = request("GET", "/api/v1/models")
         safety = [m for m in r.json() if m["tier"] == "safety_net"]
         for m in safety:
             assert m["context_length"] is None
@@ -46,26 +55,26 @@ class TestListModels:
 class TestRecommendModel:
 
     def test_recommend_returns_200(self):
-        r = client.get("/api/v1/models/recommend?task_type=chat")
+        r = request("GET", "/api/v1/models/recommend?task_type=chat")
         assert r.status_code == 200
 
     def test_recommend_returns_model_object(self):
-        r = client.get("/api/v1/models/recommend?task_type=chat")
+        r = request("GET", "/api/v1/models/recommend?task_type=chat")
         body = r.json()
         assert "id" in body
         assert "name" in body
 
     def test_recommend_chat_returns_llama(self):
         """The chat task is mapped to Llama 3.3 70B in TASK_PRIMARY_MAP."""
-        r = client.get("/api/v1/models/recommend?task_type=chat")
+        r = request("GET", "/api/v1/models/recommend?task_type=chat")
         assert "llama" in r.json()["id"].lower()
 
     def test_recommend_unknown_task_uses_default(self):
-        r = client.get("/api/v1/models/recommend?task_type=unknown_task_xyz")
+        r = request("GET", "/api/v1/models/recommend?task_type=unknown_task_xyz")
         assert r.status_code == 200
         assert r.json()["id"] == "nvidia/nemotron-3-ultra-550b-a55b:free"
 
     def test_recommend_missing_param_uses_default(self):
-        r = client.get("/api/v1/models/recommend")
+        r = request("GET", "/api/v1/models/recommend")
         assert r.status_code == 200
         assert r.json()["id"] == "meta-llama/llama-3.3-70b-instruct:free"

@@ -16,7 +16,7 @@ router = APIRouter(tags=["health"])
 
 
 @router.get("/health")
-def health():
+async def health():
     """Lightweight liveness probe for UptimeRobot / Render.
 
     Returns HTTP 200 immediately with zero dependencies.  No database
@@ -31,7 +31,7 @@ def health():
 
 
 @router.get("/health/ready")
-def readiness(response: Response):
+async def readiness(response: Response):
     """Readiness probe — verifies the AnalyxCore SDK imports cleanly.
 
     Returns HTTP 200 if the core SDK can be imported without error,

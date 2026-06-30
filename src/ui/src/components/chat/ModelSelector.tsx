@@ -271,7 +271,7 @@ export function ModelSelector() {
                 <span className="text-xs text-zinc-400">No recommendation</span>
               )}
               <div className="invisible absolute -bottom-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-zinc-900 px-2 py-1 text-[10px] text-white opacity-0 transition-all group-hover:visible group-hover:opacity-100 dark:bg-zinc-100 dark:text-zinc-900">
-                We'll pick the best model for your task
+                We&apos;ll pick the best model for your task
               </div>
             </motion.div>
           ) : (

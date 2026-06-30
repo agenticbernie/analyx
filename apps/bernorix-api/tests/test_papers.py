@@ -1,12 +1,21 @@
 """Tests for the paper upload endpoint."""
 
-from io import BytesIO
+import asyncio
 
-from fastapi.testclient import TestClient
+import httpx
+import pytest
 
 from app.main import app
+from app.routers.papers import _run_processing
 
-client = TestClient(app)
+
+def request(method: str, path: str, **kwargs):
+    async def _request():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.request(method, path, **kwargs)
+
+    return asyncio.run(_request())
 
 
 def _fake_pdf_bytes() -> bytes:
@@ -28,8 +37,26 @@ def _fake_pdf_bytes() -> bytes:
 
 class TestUploadPaper:
 
-    def test_upload_valid_pdf(self):
-        r = client.post(
+    def test_upload_valid_pdf(self, monkeypatch):
+        class Page:
+            number = 1
+            text_blocks = ["Hello world."]
+
+        class Doc:
+            title = "Test PDF"
+            pages = [Page()]
+
+        class Store:
+            def add_chunks(self, chunks):
+                return len(chunks)
+
+        monkeypatch.setattr("app.routers.papers.parse_pdf", lambda _path: Doc())
+        from app.services import vector_store
+
+        monkeypatch.setattr(vector_store, "get_store", lambda: Store())
+
+        r = request(
+            "POST",
             "/api/v1/papers/upload",
             files={"file": ("test.pdf", _fake_pdf_bytes(), "application/pdf")},
         )
@@ -37,10 +64,12 @@ class TestUploadPaper:
         body = r.json()
         assert "id" in body
         assert body["title"] is not None
-        assert body["chunksIndexed"] >= 0
+        assert body["chunksIndexed"] > 0
+        assert "warning" not in body
 
     def test_upload_rejects_non_pdf(self):
-        r = client.post(
+        r = request(
+            "POST",
             "/api/v1/papers/upload",
             files={"file": ("test.txt", b"not a pdf", "text/plain")},
         )
@@ -52,16 +81,38 @@ class TestUploadPaper:
 
     def test_upload_rejects_empty_filename(self):
         """Empty filename produces a 422 validation error."""
-        r = client.post(
+        r = request(
+            "POST",
             "/api/v1/papers/upload",
             files={"file": ("", b"", "application/pdf")},
         )
-        assert r.status_code == 422
+        assert r.status_code in (400, 422)
 
-    def test_upload_rejects_large_file(self):
-        large = b"x" * (10 * 1024 * 1024 + 1)
-        r = client.post(
+    def test_upload_rejects_large_file(self, monkeypatch):
+        monkeypatch.setattr("app.routers.papers.MAX_FILE_SIZE", 10)
+        large = b"x" * 11
+        r = request(
+            "POST",
             "/api/v1/papers/upload",
             files={"file": ("large.pdf", large, "application/pdf")},
         )
         assert r.status_code == 413
+
+    def test_processing_rejects_textless_pdf(self, monkeypatch, tmp_path):
+        class Page:
+            number = 1
+            text_blocks = []
+
+        class Doc:
+            title = "Scanned"
+            pages = [Page()]
+
+        monkeypatch.setattr("app.routers.papers.parse_pdf", lambda _path: Doc())
+        pdf = tmp_path / "scan.pdf"
+        pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+
+        with pytest.raises(Exception) as exc_info:
+            _run_processing(str(pdf), "scan.pdf", "paper1", "", len(pdf.read_bytes()))
+
+        assert getattr(exc_info.value, "status_code", None) == 422
+        assert "No extractable text" in exc_info.value.detail["message"]

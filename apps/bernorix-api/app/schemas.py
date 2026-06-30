@@ -46,7 +46,7 @@ class PathDiagramEdgeDTO(BaseModel):
 class AnalysisRequestDTO(BaseModel):
     """API DTO for submitting an analysis request. Wraps the core request with API metadata."""
 
-    method: Literal["pls_sem", "cb_sem", "efa", "cfa", "descriptive"] = Field(
+    method: Literal["pls_sem", "cb_sem", "descriptive"] = Field(
         ..., description="Analysis method to execute"
     )
     model_syntax: str = Field(

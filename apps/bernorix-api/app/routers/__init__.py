@@ -1,13 +1,7 @@
-from .agent import router as agent_router
-from .analysis import router as analysis_router
-from .health import router as health_router
-from .models import router as models_router
-from .papers import router as papers_router
+"""Router package.
 
-__all__ = [
-    "agent_router",
-    "analysis_router",
-    "health_router",
-    "models_router",
-    "papers_router",
-]
+Import router submodules directly from ``app.main`` so lightweight routes do
+not eagerly load agent, LLM, or vector-store dependencies.
+"""
+
+__all__: list[str] = []

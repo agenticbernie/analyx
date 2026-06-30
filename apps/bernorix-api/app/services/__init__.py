@@ -1,20 +1,7 @@
-from .chunker import Chunk, chunk_by_sections
-from .embedding import NGramEmbeddingFunction
-from .pdf_parser import ParsedDocument, ParsedPage, parse_pdf, parse_pdf_to_text
-from .retriever import format_context, index_pdf, retrieve_context
-from .vector_store import VectorStore, get_store
+"""Service package.
 
-__all__ = [
-    "Chunk",
-    "NGramEmbeddingFunction",
-    "ParsedDocument",
-    "ParsedPage",
-    "VectorStore",
-    "chunk_by_sections",
-    "format_context",
-    "get_store",
-    "index_pdf",
-    "parse_pdf",
-    "parse_pdf_to_text",
-    "retrieve_context",
-]
+Submodules are imported directly by callers to avoid loading ChromaDB and
+R2-backed vector storage for lightweight API routes.
+"""
+
+__all__: list[str] = []

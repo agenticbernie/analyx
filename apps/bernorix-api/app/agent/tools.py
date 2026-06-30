@@ -9,8 +9,8 @@ from typing import Any, Dict, List
 RUN_QUANTITATIVE_ANALYSIS: Dict[str, Any] = {
     "name": "run_quantitative_analysis",
     "description": (
-        "Executes a statistical analysis (PLS-SEM, CB-SEM, EFA, CFA, or "
-        "descriptive) using the Analyx Core engine. "
+        "Executes a statistical analysis (PLS-SEM, CB-SEM, or descriptive) "
+        "using the Analyx Core engine. "
         "DO NOT calculate p-values, coefficients, or fit indices yourself. "
         "ALWAYS use this tool for any quantitative computation."
     ),
@@ -22,8 +22,6 @@ RUN_QUANTITATIVE_ANALYSIS: Dict[str, Any] = {
                 "enum": [
                     "pls_sem",
                     "cb_sem",
-                    "efa",
-                    "cfa",
                     "descriptive",
                 ],
                 "description": "The statistical method to apply.",
@@ -164,7 +162,7 @@ EXPORT_SYNTAX: Dict[str, Any] = {
             },
             "method": {
                 "type": "string",
-                "enum": ["pls_sem", "cb_sem", "efa", "cfa", "descriptive"],
+                "enum": ["pls_sem", "cb_sem", "descriptive"],
                 "description": "The analysis method that was used.",
             },
             "model_syntax": {

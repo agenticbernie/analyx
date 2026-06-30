@@ -4,7 +4,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.routing import APIRoute
 
-from app.routers import agent_router, analysis_router, health_router, models_router, papers_router
+from app.routers.agent import router as agent_router
+from app.routers.analysis import router as analysis_router
+from app.routers.health import router as health_router
+from app.routers.models import router as models_router
+from app.routers.papers import router as papers_router
 
 logger = logging.getLogger(__name__)
 

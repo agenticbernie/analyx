@@ -87,8 +87,6 @@ export function usePaperUpload(): UsePaperUploadReturn {
 
   const setPathDiagram = useStore((s) => s.setPathDiagram);
   const setUIState = useStore((s) => s.setUIState);
-  const papers = useStore((s) => s.papers);
-
   const t0 = useRef(0);
   const progressInterval = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -161,6 +159,16 @@ export function usePaperUpload(): UsePaperUploadReturn {
         clearInterval(progressInterval.current!);
         progressInterval.current = null;
 
+        if (data.warning || !data.chunksIndexed) {
+          const msg =
+            data.warning ||
+            "The PDF uploaded, but no searchable text was indexed. Try a text-based PDF.";
+          setError(msg);
+          addToast({ message: msg, type: "error" });
+          setProgress(null);
+          return;
+        }
+
         const paper: Paper = {
           id: data.id,
           title: data.title,
@@ -225,8 +233,18 @@ export function usePaperUpload(): UsePaperUploadReturn {
         const elapsed = Date.now() - t0.current;
         console.error("[Upload] Failed after", elapsed, "ms (timeout was", uploadTimeout, "ms)");
         const isTimeout = err instanceof axios.AxiosError && err.code === "ECONNABORTED";
+        const responseDetail =
+          err instanceof axios.AxiosError
+            ? err.response?.data?.detail
+            : null;
+        const serverMessage =
+          typeof responseDetail === "string"
+            ? responseDetail
+            : responseDetail?.message || responseDetail?.detail;
         const msg = isTimeout
           ? `Upload timed out after ${formatDuration(uploadTimeout)}. Try a smaller file or try again.`
+          : serverMessage
+            ? String(serverMessage)
           : err instanceof Error
             ? err.message
             : "Upload failed. Please try again.";
@@ -237,7 +255,7 @@ export function usePaperUpload(): UsePaperUploadReturn {
         setIsUploading(false);
       }
     },
-    [addPaper, addToast, setPathDiagram, setUIState, papers],
+    [addPaper, addToast, setPathDiagram, setUIState],
   );
 
   return { upload, isUploading, error, progress };

@@ -1,8 +1,7 @@
-import logging
 import re
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
 from app.core.preprocessing import MissingValueStrategy
@@ -18,15 +17,8 @@ from app.core.schema import (
     PathDiagramEdge,
     PathDiagramNode,
 )
-from app.agent import (
-    Citation,
-    Suggestion,
-    analyze_error,
-    get_tracker,
-    parse_citations,
-    should_retry,
-    strip_citation_markers,
-)
+from app.agent.citation_tracker import get_tracker, parse_citations, strip_citation_markers
+from app.agent.error_analysis import Suggestion, analyze_error, should_retry
 from app.core.sdk import core
 
 
@@ -34,7 +26,9 @@ router = APIRouter(prefix="/api/v1", tags=["analysis"])
 
 
 class AnalyzeWithRetryRequest(BaseModel):
-    method: str = Field(..., description="Analysis method (pls_sem, cb_sem, etc.)")
+    method: Literal["pls_sem", "cb_sem", "descriptive"] = Field(
+        ..., description="Analysis method (pls_sem, cb_sem, descriptive)"
+    )
     model_syntax: str = Field(..., description="Lavaan-style model specification")
     data_file_path: str = Field(..., description="Path to the data file")
     options: dict = Field(default_factory=dict, description="Engine options")
@@ -56,7 +50,7 @@ class AnalyzeWithRetryResponse(BaseModel):
 
 
 @router.post("/analyze/with-retry", response_model=AnalyzeWithRetryResponse)
-def analyze_with_retry(body: AnalyzeWithRetryRequest):
+async def analyze_with_retry(body: AnalyzeWithRetryRequest):
     """Execute analysis with automatic self-correction loop.
 
     Runs the analysis engine. If the result is an error, analyses the
@@ -189,7 +183,7 @@ class PreprocessingRequest(BaseModel):
 
 
 @router.post("/preprocess")
-def preprocess(body: PreprocessingRequest):
+async def preprocess(body: PreprocessingRequest):
     """Load a data file and run the cleaning pipeline.
 
     Returns a ``PreprocessingReport`` with per-variable diagnostics:
@@ -197,17 +191,24 @@ def preprocess(body: PreprocessingRequest):
     and multicollinearity (VIF). The cleaned data is **not** returned
     in the JSON — use it to decide how to proceed.
     """
-    report = core.preprocess(
-        data_file_path=body.data_file_path,
-        missing_strategy=body.missing_strategy,
-        vif_threshold=body.vif_threshold,
-    )
-    return report
+    try:
+        return core.preprocess(
+            data_file_path=body.data_file_path,
+            missing_strategy=body.missing_strategy,
+            vif_threshold=body.vif_threshold,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
 
 
 class ExportSyntaxRequest(BaseModel):
     model_syntax: str = Field(..., description="Lavaan-style model specification")
-    target: str = Field(default="spss", description="Target package: spss, stata, or amos")
+    target: Literal["spss", "stata", "amos"] = Field(
+        default="spss", description="Target package: spss, stata, or amos"
+    )
     data_file_path: str = Field(default="data.csv", description="Data file path for generated syntax")
     analysis_type: str = Field(default="regression", description="Analysis type: regression, factor, or reliability")
 
@@ -232,19 +233,25 @@ _FILE_EXTENSIONS = {
 
 
 @router.post("/export/syntax", response_model=ExportSyntaxResponse)
-def export_syntax(body: ExportSyntaxRequest):
+async def export_syntax(body: ExportSyntaxRequest):
     """Generate reproducible syntax for SPSS, Stata, or AMOS.
 
     The returned ``syntax`` field contains the full program text that
     can be saved to a file and executed in the target statistical
     package.
     """
-    syntax = core.export_syntax(
-        model_syntax=body.model_syntax,
-        target=body.target,
-        data_file_path=body.data_file_path,
-        analysis_type=body.analysis_type,
-    )
+    try:
+        syntax = core.export_syntax(
+            model_syntax=body.model_syntax,
+            target=body.target,
+            data_file_path=body.data_file_path,
+            analysis_type=body.analysis_type,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
     return ExportSyntaxResponse(
         syntax=syntax,
         target=body.target,
@@ -254,7 +261,7 @@ def export_syntax(body: ExportSyntaxRequest):
 
 
 @router.post("/analyze", response_model=AnalysisResult)
-def analyze(request: AnalysisRequest):
+async def analyze(request: AnalysisRequest):
     """Execute a statistical analysis.
 
     Accepts an AnalysisRequest with the method, model syntax, and
@@ -265,7 +272,7 @@ def analyze(request: AnalysisRequest):
 
 
 @router.post("/validate-syntax", response_model=SyntaxValidationResponse)
-def validate_syntax(body: SyntaxValidationRequest):
+async def validate_syntax(body: SyntaxValidationRequest):
     """Validate lavaan/R-style model syntax.
 
     Checks that the syntax string conforms to expected patterns
@@ -300,7 +307,7 @@ class ReportResponse(BaseModel):
 
 
 @router.post("/report", response_model=ReportResponse)
-def generate_report(body: ReportRequest):
+async def generate_report(body: ReportRequest):
     """Generate APA 7th edition formatted reports from analysis results.
 
     Produces Markdown tables for coefficients and fit indices, plus
@@ -332,7 +339,7 @@ def generate_report(body: ReportRequest):
 
 
 @router.post("/diagram/validate", response_model=PathDiagramValidationResponse)
-def validate_diagram(body: PathDiagramValidationRequest):
+async def validate_diagram(body: PathDiagramValidationRequest):
     """Validate that a path diagram forms a valid Directed Acyclic Graph (DAG).
 
     Uses networkx to detect cycles. A valid path diagram must have no
@@ -405,7 +412,7 @@ class ProvenanceBatchResponse(BaseModel):
 
 
 @router.post("/integrity/provenance", response_model=ProvenanceBatchResponse)
-def get_provenance():
+async def get_provenance():
     """Return all citation provenance records for the current session.
 
     Used by the frontend Integrity Mode to highlight which claims are
@@ -441,7 +448,7 @@ class ParseCitationsResponse(BaseModel):
 
 
 @router.post("/integrity/parse-citations", response_model=ParseCitationsResponse)
-def parse_citations_endpoint(body: ParseCitationsRequest):
+async def parse_citations_endpoint(body: ParseCitationsRequest):
     """Strip citation markers from text and return extracted citations.
 
     Useful for the frontend to parse assistant responses and determine

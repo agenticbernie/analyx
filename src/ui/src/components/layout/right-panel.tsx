@@ -118,7 +118,7 @@ export function RightPanel() {
               <div key="empty" className="py-10 text-center text-sm text-zinc-400">
                 <p>No results yet.</p>
                 <p className="mt-1">
-                  Run an analysis from the diagram or type "Analyze this model" in chat.
+                  Run an analysis from the diagram or type &quot;Analyze this model&quot; in chat.
                 </p>
               </div>
             )}

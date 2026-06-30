@@ -1,6 +1,5 @@
 """PDF upload and ingestion endpoints — backed by Cloudflare R2."""
 
-import asyncio
 import json
 import logging
 import os
@@ -21,7 +20,6 @@ from app.services.r2_client import (
     list_objects,
     upload_fileobj,
 )
-from app.services.vector_store import get_store
 
 logger = logging.getLogger(__name__)
 
@@ -81,8 +79,8 @@ def _run_processing(
 ) -> dict:
     """Sync PDF processing pipeline — parse, chunk, index, persist metadata.
 
-    Designed to run via ``asyncio.to_thread`` so the async handler can
-    enforce a dynamic timeout on it.
+    Raises HTTP errors instead of returning partial metadata, so callers
+    never treat an unindexed paper as usable.
     """
     source_path = tmp_path
 
@@ -108,7 +106,7 @@ def _run_processing(
     except Exception as exc:
         logger.exception("Failed to parse PDF: %s", filename)
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail=_structured_error(
                 422,
                 "Failed to parse PDF. The file may be corrupted or scanned.",
@@ -128,8 +126,21 @@ def _run_processing(
                     page_number=page.number,
                 )
             )
+        if not all_chunks:
+            raise HTTPException(
+                status_code=422,
+                detail=_structured_error(
+                    422,
+                    "No extractable text was found in this PDF.",
+                    "The file may be scanned, image-only, or empty.",
+                ),
+            )
+        from app.services.vector_store import get_store
+
         vector_store = get_store()
         vector_store.add_chunks(all_chunks)
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("Failed to chunk or index PDF: %s", paper_id)
         raise HTTPException(
@@ -159,23 +170,6 @@ def _run_processing(
 
     return metadata
 
-
-# ── Partial timeout response ────────────────────────────────────
-
-def _partial_metadata(paper_id: str, filename: str, timeout_sec: float) -> dict:
-    """Return a partial result when processing times out."""
-    logger.warning("Returning partial metadata for paper %s (timeout=%.0fs)", paper_id, timeout_sec)
-    return {
-        "id": paper_id,
-        "title": filename,
-        "filename": filename,
-        "page_count": 0,
-        "chunksIndexed": 0,
-        "uploadedAt": datetime.now(timezone.utc).isoformat(),
-        "warning": f"Processing timed out after {int(timeout_sec)}s. Try again or use a smaller file.",
-    }
-
-
 # ── Upload endpoint ─────────────────────────────────────────────
 
 @router.post("/papers/upload")
@@ -186,9 +180,8 @@ async def upload_paper(request: Request, file: UploadFile = File(...)) -> dict:
     uploaded to R2 for persistent storage. The temp file is removed
     after processing.
 
-    Processing runs with a dynamic timeout (``X-Processing-Timeout``
-    response header) calculated from the actual file size, so the
-    frontend can adapt its own timeout accordingly.
+    The ``X-Processing-Timeout`` response header reports the expected
+    processing budget so the frontend can adapt its own timeout.
     """
     _t_start = time.monotonic()
 
@@ -246,21 +239,15 @@ async def upload_paper(request: Request, file: UploadFile = File(...)) -> dict:
         chunking_timeout = calc_chunking_timeout(total_read)
         request.state.processing_timeout = chunking_timeout  # for middleware if needed
 
-        # ── Run processing in thread with timeout ────────────────
-        try:
-            metadata = await asyncio.wait_for(
-                asyncio.to_thread(
-                    _run_processing,
-                    tmp.name,
-                    file.filename,
-                    paper_id,
-                    r2_key,
-                    total_read,
-                ),
-                timeout=chunking_timeout,
-            )
-        except asyncio.TimeoutError:
-            metadata = _partial_metadata(paper_id, file.filename, chunking_timeout)
+        # Do not return partial success: the frontend treats HTTP 200 as
+        # a usable, indexed paper.
+        metadata = _run_processing(
+            tmp.name,
+            file.filename,
+            paper_id,
+            r2_key,
+            total_read,
+        )
 
         # ── Log timing ───────────────────────────────────────────
         elapsed = time.monotonic() - _t_start
@@ -271,7 +258,7 @@ async def upload_paper(request: Request, file: UploadFile = File(...)) -> dict:
             _stream_time,
             elapsed,
             chunking_timeout,
-            "(timeout)" if metadata.get("warning") else "",
+            "",
         )
 
         from fastapi.responses import JSONResponse
@@ -298,8 +285,15 @@ async def upload_paper(request: Request, file: UploadFile = File(...)) -> dict:
 
 
 @router.delete("/papers/{paper_id}", status_code=204)
-def delete_paper(paper_id: str):
+async def delete_paper(paper_id: str):
     """Delete a paper from R2 (if enabled) and the in-memory vector store."""
+    return _delete_paper_sync(paper_id)
+
+
+def _delete_paper_sync(paper_id: str):
+    """Delete a paper from R2 (if enabled) and the in-memory vector store."""
+    failed_keys = []
+
     # Remove from R2 if configured.
     if _R2_ENABLED:
         prefix = f"{_R2_PAPERS_PREFIX}/{paper_id}/"
@@ -307,8 +301,21 @@ def delete_paper(paper_id: str):
         for key in keys:
             if not delete_object(key):
                 logger.error("Failed to delete R2 object: %s", key)
+                failed_keys.append(key)
+
+    if failed_keys:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_structured_error(
+                503,
+                "Paper deletion incomplete.",
+                f"Failed to delete storage objects: {failed_keys}",
+            ),
+        )
 
     # Remove from in-memory vector store (all chunks with matching source_file).
+    from app.services.vector_store import get_store
+
     store = get_store()
     try:
         chunks_to_delete = store.get_chunks_by_source(paper_id)
@@ -324,6 +331,14 @@ def delete_paper(paper_id: str):
             logger.info("No chunks found to delete for paper_id=%s", paper_id)
     except Exception as exc:
         logger.exception("Failed to remove chunks for paper_id=%s", paper_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_structured_error(
+                500,
+                "Paper deletion incomplete.",
+                str(exc),
+            ),
+        ) from exc
 
     return None
 
@@ -332,7 +347,12 @@ RESERVED_PAPER_IDS = {"upload", "list", "new", "create"}
 
 
 @router.get("/papers/{paper_id}")
-def get_paper_metadata(paper_id: str):
+async def get_paper_metadata(paper_id: str):
+    """Retrieve paper metadata from R2 (or return a stub if R2 is off)."""
+    return _get_paper_metadata_sync(paper_id)
+
+
+def _get_paper_metadata_sync(paper_id: str):
     """Retrieve paper metadata from R2 (or return a stub if R2 is off)."""
     if paper_id in RESERVED_PAPER_IDS or not paper_id.strip():
         raise HTTPException(
@@ -367,7 +387,12 @@ def get_paper_metadata(paper_id: str):
 
 
 @router.get("/papers")
-def list_papers():
+async def list_papers():
+    """List all uploaded papers by scanning R2 metadata objects."""
+    return _list_papers_sync()
+
+
+def _list_papers_sync():
     """List all uploaded papers by scanning R2 metadata objects."""
     if not _R2_ENABLED:
         # When R2 is off, return an empty list — the frontend relies on

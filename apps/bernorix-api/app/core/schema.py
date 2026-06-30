@@ -26,7 +26,7 @@ class PathDiagramEdge(BaseModel):
 class AnalysisRequest(BaseModel):
     """Request payload to execute a statistical analysis."""
 
-    method: Literal["pls_sem", "cb_sem", "efa", "cfa", "descriptive"] = Field(
+    method: Literal["pls_sem", "cb_sem", "descriptive"] = Field(
         ..., description="Analysis method to execute"
     )
     model_syntax: str = Field(
