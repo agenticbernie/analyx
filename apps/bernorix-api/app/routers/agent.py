@@ -28,6 +28,19 @@ def _raw_response_preview(response: Dict, max_chars: int = 2000) -> str:
     return raw[:max_chars]
 
 
+def _extraction_warning(error: str) -> str:
+    """Map backend/provider errors to concise user-facing warnings."""
+    lowered = error.lower()
+    if "llm provider failed" in lowered and (
+        "429" in lowered or "rate limit" in lowered or "rate-limited" in lowered
+    ):
+        return (
+            "LLM servers are currently busy. "
+            "Please try again in 1 minute or add variables manually."
+        )
+    return f"AI extraction failed: {error}. Add variables manually."
+
+
 # ── Dynamic timeout formulas ─────────────────────────────────────
 
 def calc_analysis_timeout(context_char_count: int) -> float:
@@ -171,7 +184,7 @@ async def extract_diagram(body: ExtractDiagramRequest):
             return {
                 "nodes": [],
                 "edges": [],
-                "warning": f"AI extraction failed: {error}. Add variables manually.",
+                "warning": _extraction_warning(error),
             }
 
         return diagram

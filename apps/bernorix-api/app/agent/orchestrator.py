@@ -39,6 +39,12 @@ DEFAULT_MODEL: str = os.getenv(
 )
 LLM_TIMEOUT_SECONDS: int = int(os.getenv("LLM_TIMEOUT_SECONDS", "45"))
 MAX_LLM_RETRIES: int = int(os.getenv("MAX_LLM_RETRIES", "3"))
+LLM_BACKOFF_BASE_SECONDS: float = float(
+    os.getenv("LLM_BACKOFF_BASE_SECONDS", "1")
+)
+LLM_MAX_BACKOFF_SECONDS: float = float(
+    os.getenv("LLM_MAX_BACKOFF_SECONDS", "30")
+)
 
 # OpenRouter-specific headers (required by OpenRouter ToS)
 _OPENROUTER_HEADERS = {
@@ -193,6 +199,59 @@ def _is_timeout(exception: Exception) -> bool:
     return "timeout" in msg or "timed out" in msg
 
 
+_RETRY_AFTER_PATTERN = re.compile(
+    r"['\"]?retry-after['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+
+
+def _header_value(headers: Any, name: str) -> Optional[str]:
+    """Read a header value from dict-like or object-like headers."""
+    if not headers:
+        return None
+    if hasattr(headers, "get"):
+        return (
+            headers.get(name)
+            or headers.get(name.lower())
+            or headers.get(name.title())
+        )
+    return None
+
+
+def _retry_after_seconds(exception: Exception) -> Optional[float]:
+    """Extract Retry-After seconds from LiteLLM/OpenRouter exceptions."""
+    response = getattr(exception, "response", None)
+    retry_after = _header_value(getattr(response, "headers", None), "Retry-After")
+    retry_after = retry_after or _header_value(
+        getattr(exception, "headers", None),
+        "Retry-After",
+    )
+
+    if retry_after is not None:
+        try:
+            return max(0.0, float(retry_after))
+        except (TypeError, ValueError):
+            pass
+
+    match = _RETRY_AFTER_PATTERN.search(str(exception))
+    if match:
+        return max(0.0, float(match.group(1)))
+    return None
+
+
+def _rate_limit_backoff_seconds(exception: Exception, attempt: int) -> float:
+    """Return bounded backoff for a rate-limited attempt."""
+    retry_after = _retry_after_seconds(exception)
+    if retry_after is not None:
+        return min(retry_after, LLM_MAX_BACKOFF_SECONDS)
+    if LLM_BACKOFF_BASE_SECONDS <= 0:
+        return 0.0
+    return min(
+        LLM_BACKOFF_BASE_SECONDS * (2 ** max(0, attempt - 1)),
+        LLM_MAX_BACKOFF_SECONDS,
+    )
+
+
 @dataclass
 class LLMCallLog:
     model_used: str = ""
@@ -233,8 +292,9 @@ def call_llm(
     tried: List[str] = []
     current_model = _model
     total_attempts = 0
+    max_attempts = max(MAX_LLM_RETRIES, routing.max_fallback_depth + 1)
 
-    while total_attempts < MAX_LLM_RETRIES:
+    while total_attempts < max_attempts:
         total_attempts += 1
         tried.append(current_model)
         log.model_used = current_model
@@ -283,7 +343,7 @@ def call_llm(
                     "429 on %s (attempt %d/%d, %.1fms)",
                     current_model,
                     total_attempts,
-                    MAX_LLM_RETRIES,
+                    max_attempts,
                     latency,
                 )
             elif _is_timeout(exc):
@@ -292,7 +352,7 @@ def call_llm(
                     "Timeout on %s (attempt %d/%d, %.1fms)",
                     current_model,
                     total_attempts,
-                    MAX_LLM_RETRIES,
+                    max_attempts,
                     latency,
                 )
             else:
@@ -302,11 +362,15 @@ def call_llm(
                     current_model,
                     exc,
                     total_attempts,
-                    MAX_LLM_RETRIES,
+                    max_attempts,
                 )
 
             # Try next fallback model.
-            next_model = next_fallback(current_model, tried, routing)
+            next_model = (
+                ""
+                if _is_429_error(exc) and not routing.retry_on_429
+                else next_fallback(current_model, tried, routing)
+            )
             if not next_model:
                 logger.error(
                     "All fallbacks exhausted after %d attempts",
@@ -335,6 +399,15 @@ def call_llm(
                 return (error_response, log)
 
             log.fallback_triggered = True
+            if _is_429_error(exc):
+                backoff_seconds = _rate_limit_backoff_seconds(exc, total_attempts)
+                if backoff_seconds > 0:
+                    logger.info(
+                        "Waiting %.1fs before fallback to %s after 429",
+                        backoff_seconds,
+                        next_model,
+                    )
+                    time.sleep(backoff_seconds)
             current_model = next_model
             logger.info("Falling back to %s (tried: %s)", next_model, tried)
 
@@ -348,7 +421,7 @@ def call_llm(
                         "content": json.dumps({
                             "error": True,
                             "error_type": "max_retries_exceeded",
-                            "detail": f"Exceeded max retries ({MAX_LLM_RETRIES})",
+                            "detail": f"Exceeded max retries ({max_attempts})",
                         }),
                     }
                 }

@@ -228,6 +228,17 @@ class TestNextFallback:
         )
         assert fallback == "qwen/qwen3-coder:free"
 
+    def test_default_depth_reaches_openrouter_free(self):
+        fallback = next_fallback(
+            current_model="qwen/qwen3-coder:free",
+            tried=[
+                "nvidia/nemotron-3-ultra-550b-a55b:free",
+                "meta-llama/llama-3.3-70b-instruct:free",
+                "qwen/qwen3-coder:free",
+            ],
+        )
+        assert fallback == "openrouter/free"
+
     def test_fallback_exhaustion_returns_empty(self):
         fallback = next_fallback(
             current_model="nvidia/nemotron-3-ultra-550b-a55b:free",

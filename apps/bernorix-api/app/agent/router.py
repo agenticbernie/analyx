@@ -95,8 +95,9 @@ def next_fallback(
         remains within the configured depth limit.
     """
     chain = get_fallback_chain(current_model)
+    fallbacks_tried = max(0, len(tried) - 1)
     for candidate in chain:
         if candidate not in tried:
-            if len(tried) < routing.max_fallback_depth:
+            if fallbacks_tried < routing.max_fallback_depth:
                 return candidate
     return ""

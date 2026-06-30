@@ -16,6 +16,7 @@ from app.agent.orchestrator import (
     _extract_json,
     _is_429_error,
     _is_timeout,
+    _retry_after_seconds,
     _response_cache,
     _validate_diagram_json,
     call_llm,
@@ -125,6 +126,10 @@ class TestErrorTypeDetection:
     def test_detects_timeout_wording(self):
         exc = Exception("Request timed out after 45s")
         assert _is_timeout(exc)
+
+    def test_extracts_retry_after_from_exception_message(self):
+        exc = Exception("Provider returned error, headers={'Retry-After': '29'}")
+        assert _retry_after_seconds(exc) == 29.0
 
     def test_does_not_false_flag_normal_error(self):
         exc = Exception("Internal server error")
@@ -239,25 +244,28 @@ class TestCallLlm:
         side_effect.call_count = 0
 
         with patch("app.agent.orchestrator.litellm.completion", side_effect=side_effect):
-            response, log = call_llm(
-                messages=[{"role": "user", "content": "hi"}],
-                model="nvidia/nemotron-3-ultra-550b-a55b:free",
-            )
+            with patch("app.agent.orchestrator.time.sleep") as sleep:
+                response, log = call_llm(
+                    messages=[{"role": "user", "content": "hi"}],
+                    model="nvidia/nemotron-3-ultra-550b-a55b:free",
+                )
 
         assert response["choices"][0]["message"]["content"] == "fallback worked"
         assert log.fallback_triggered
         assert log.error_type == "429_rate_limit"
+        sleep.assert_called_once_with(1)
 
     def test_all_fallbacks_exhausted(self):
         def always_fails(*args, **kwargs):
             raise Exception("HTTP 429 Too Many Requests")
 
         with patch("app.agent.orchestrator.litellm.completion", side_effect=always_fails):
-            response, log = call_llm(
-                messages=[{"role": "user", "content": "hi"}],
-                model="nvidia/nemotron-3-ultra-550b-a55b:free",
-                routing=RoutingConfig(max_fallback_depth=1),
-            )
+            with patch("app.agent.orchestrator.time.sleep"):
+                response, log = call_llm(
+                    messages=[{"role": "user", "content": "hi"}],
+                    model="nvidia/nemotron-3-ultra-550b-a55b:free",
+                    routing=RoutingConfig(max_fallback_depth=1),
+                )
 
         # Should return structured error response
         content = response["choices"][0]["message"]["content"]
@@ -265,6 +273,31 @@ class TestCallLlm:
         assert parsed["error"] is True
         assert log.fallback_triggered
         assert log.error_type == "429_rate_limit"
+
+    def test_default_fallback_chain_reaches_openrouter_free(self):
+        attempted_models = []
+
+        def side_effect(*args, **kwargs):
+            attempted_models.append(kwargs["model"].removeprefix("openrouter/"))
+            if kwargs["model"] == "openrouter/openrouter/free":
+                return FakeResponse("openrouter free worked")
+            raise Exception("HTTP 429 Too Many Requests")
+
+        with patch("app.agent.orchestrator.litellm.completion", side_effect=side_effect):
+            with patch("app.agent.orchestrator.time.sleep"):
+                response, log = call_llm(
+                    messages=[{"role": "user", "content": "hi"}],
+                    model="nvidia/nemotron-3-ultra-550b-a55b:free",
+                )
+
+        assert response["choices"][0]["message"]["content"] == "openrouter free worked"
+        assert attempted_models == [
+            "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "meta-llama/llama-3.3-70b-instruct:free",
+            "qwen/qwen3-coder:free",
+            "openrouter/free",
+        ]
+        assert log.fallback_triggered
 
     def test_too_many_retries_stops(self):
         def always_fails(*args, **kwargs):
