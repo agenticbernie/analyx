@@ -87,6 +87,45 @@ npm install
 npm run dev
 ```
 
+### Cloudflare D1 Job Store
+
+The primary background-job path uses Cloudflare D1 for durable job metadata and Cloudflare R2 for large artifacts.
+
+Required backend environment variables:
+
+```bash
+CLOUDFLARE_ACCOUNT_ID=
+CLOUDFLARE_D1_DATABASE_ID=
+CLOUDFLARE_API_TOKEN=
+CLOUDFLARE_D1_API_BASE=https://api.cloudflare.com/client/v4
+JOB_STORE_BACKEND=d1
+RUN_IN_PROCESS_WORKER=true
+JOB_WORKER_CONCURRENCY=2
+JOB_POLL_INTERVAL_SECONDS=1
+LLM_BACKGROUND_TIMEOUT_SECONDS=240
+LLM_INTERACTIVE_TIMEOUT_SECONDS=60
+MAX_EXTRACT_CONTEXT_CHARS=120000
+```
+
+Apply the D1 migration before enabling the job endpoints:
+
+```bash
+wrangler d1 execute <DATABASE_NAME> --file apps/bernorix-api/migrations/d1/0001_jobs.sql
+```
+
+Run the worker as a standalone process when you do not want the FastAPI process to host it:
+
+```bash
+cd apps/bernorix-api
+python -m app.jobs.worker
+```
+
+Local/dev note:
+
+- If D1 credentials are missing in dev/test, tests can use the in-memory fake job store.
+- Production should not silently fall back to local SQLite; use `JOB_STORE_BACKEND=sqlite` only if you explicitly choose to add that backend yourself.
+- Large job artifacts should live in R2, not D1.
+
 ---
 
 ## Test Suite

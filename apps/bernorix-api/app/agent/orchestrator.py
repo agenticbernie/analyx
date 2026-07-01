@@ -38,6 +38,12 @@ DEFAULT_MODEL: str = os.getenv(
     "nvidia/nemotron-3-ultra-550b-a55b:free",
 )
 LLM_TIMEOUT_SECONDS: int = int(os.getenv("LLM_TIMEOUT_SECONDS", "45"))
+LLM_INTERACTIVE_TIMEOUT_SECONDS: int = int(
+    os.getenv("LLM_INTERACTIVE_TIMEOUT_SECONDS", str(LLM_TIMEOUT_SECONDS))
+)
+LLM_BACKGROUND_TIMEOUT_SECONDS: int = int(
+    os.getenv("LLM_BACKGROUND_TIMEOUT_SECONDS", "240")
+)
 MAX_LLM_RETRIES: int = int(os.getenv("MAX_LLM_RETRIES", "3"))
 LLM_BACKOFF_BASE_SECONDS: float = float(
     os.getenv("LLM_BACKOFF_BASE_SECONDS", "1")
@@ -266,6 +272,9 @@ def call_llm(
     model: Optional[str] = None,
     tools: Optional[List[Dict[str, Any]]] = None,
     routing: RoutingConfig = DEFAULT_ROUTING,
+    timeout_seconds: Optional[int] = None,
+    max_attempts: Optional[int] = None,
+    background: bool = False,
 ) -> Tuple[Dict[str, Any], LLMCallLog]:
     """Call the LLM via LiteLLM with automatic fallback on failure.
 
@@ -292,9 +301,24 @@ def call_llm(
     tried: List[str] = []
     current_model = _model
     total_attempts = 0
-    max_attempts = max(MAX_LLM_RETRIES, routing.max_fallback_depth + 1)
+    resolved_timeout = (
+        timeout_seconds
+        if timeout_seconds is not None
+        else LLM_BACKGROUND_TIMEOUT_SECONDS
+        if background
+        else LLM_INTERACTIVE_TIMEOUT_SECONDS
+    )
+    resolved_max_attempts = (
+        max_attempts
+        if max_attempts is not None
+        else max(MAX_LLM_RETRIES, routing.max_fallback_depth + 1)
+    )
+    resolved_max_attempts = max(1, resolved_max_attempts)
+    use_rate_limit_sleep = background or (
+        timeout_seconds is None and max_attempts is None
+    )
 
-    while total_attempts < max_attempts:
+    while total_attempts < resolved_max_attempts:
         total_attempts += 1
         tried.append(current_model)
         log.model_used = current_model
@@ -304,7 +328,7 @@ def call_llm(
             kwargs: Dict[str, Any] = {
                 "model": f"openrouter/{current_model}",
                 "messages": messages,
-                "timeout": LLM_TIMEOUT_SECONDS,
+                "timeout": resolved_timeout,
                 "extra_headers": _OPENROUTER_HEADERS,
                 "temperature": 0.1,
             }
@@ -343,7 +367,7 @@ def call_llm(
                     "429 on %s (attempt %d/%d, %.1fms)",
                     current_model,
                     total_attempts,
-                    max_attempts,
+                    resolved_max_attempts,
                     latency,
                 )
             elif _is_timeout(exc):
@@ -352,7 +376,7 @@ def call_llm(
                     "Timeout on %s (attempt %d/%d, %.1fms)",
                     current_model,
                     total_attempts,
-                    max_attempts,
+                    resolved_max_attempts,
                     latency,
                 )
             else:
@@ -362,7 +386,7 @@ def call_llm(
                     current_model,
                     exc,
                     total_attempts,
-                    max_attempts,
+                    resolved_max_attempts,
                 )
 
             # Try next fallback model.
@@ -400,7 +424,11 @@ def call_llm(
 
             log.fallback_triggered = True
             if _is_429_error(exc):
-                backoff_seconds = _rate_limit_backoff_seconds(exc, total_attempts)
+                backoff_seconds = (
+                    _rate_limit_backoff_seconds(exc, total_attempts)
+                    if use_rate_limit_sleep
+                    else 0.0
+                )
                 if backoff_seconds > 0:
                     logger.info(
                         "Waiting %.1fs before fallback to %s after 429",
@@ -421,7 +449,7 @@ def call_llm(
                         "content": json.dumps({
                             "error": True,
                             "error_type": "max_retries_exceeded",
-                            "detail": f"Exceeded max retries ({max_attempts})",
+                            "detail": f"Exceeded max retries ({resolved_max_attempts})",
                         }),
                     }
                 }

@@ -6,27 +6,29 @@ import os
 import tempfile
 import time
 import uuid
-from datetime import datetime, timezone
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile, status
 
-from app.services.chunker import Chunk, chunk_by_sections
 from app.services.pdf_parser import parse_pdf
+from app.services.paper_ingestion import (
+    MAX_FILE_SIZE,
+    R2_PAPERS_PREFIX,
+    metadata_r2_key,
+    pdf_r2_key,
+    process_pdf,
+    structured_upload_error,
+)
 from app.services.r2_client import (
     _R2_ENABLED,
     delete_object,
     download_fileobj,
     ensure_bucket,
     list_objects,
-    upload_fileobj,
 )
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["papers"])
-
-MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
-_R2_PAPERS_PREFIX = "papers"
 
 
 # ── Dynamic timeout formulas ─────────────────────────────────────
@@ -47,163 +49,51 @@ def calc_chunking_timeout(file_size_bytes: int) -> float:
     return min(base_sec + extra * penalty, max_sec)
 
 
-def _structured_error(
-    status_code: int,
-    message: str,
-    detail: str | None = None,
-) -> dict:
-    return {
-        "error": True,
-        "status_code": status_code,
-        "message": message,
-        "detail": detail,
-    }
-
-
-def _pdf_r2_key(paper_id: str, filename: str) -> str:
-    return f"{_R2_PAPERS_PREFIX}/{paper_id}/{filename}"
-
-
-def _metadata_r2_key(paper_id: str) -> str:
-    return f"{_R2_PAPERS_PREFIX}/{paper_id}/metadata.json"
-
-
-# ── Processing pipeline (runs in a thread) ───────────────────────
-
 def _run_processing(
     tmp_path: str,
     filename: str,
     paper_id: str,
     r2_key: str,
-    total_read: int,
+    _total_read: int | None = None,
 ) -> dict:
-    """Sync PDF processing pipeline — parse, chunk, index, persist metadata.
+    # Preserve the router-level monkeypatch seam used by existing tests.
+    import app.services.paper_ingestion as ingestion
 
-    Raises HTTP errors instead of returning partial metadata, so callers
-    never treat an unindexed paper as usable.
-    """
-    source_path = tmp_path
-
-    # Upload PDF to R2 (skip if R2 not configured).
-    if _R2_ENABLED:
-        if not r2_key:  # safety: caller should have set it
-            r2_key = _pdf_r2_key(paper_id, filename)
-        with open(tmp_path, "rb") as f:
-            pdf_bytes = f.read()
-        if not upload_fileobj(pdf_bytes, r2_key):
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=_structured_error(
-                    503, "Storage unavailable, please retry.", "R2 upload failed.",
-                ),
-            )
-        logger.info("Uploaded PDF to R2: key=%s size=%d", r2_key, total_read)
-        source_path = r2_key
-
-    # Parse PDF from temp file.
-    try:
-        doc = parse_pdf(tmp_path)
-    except Exception as exc:
-        logger.exception("Failed to parse PDF: %s", filename)
-        raise HTTPException(
-            status_code=422,
-            detail=_structured_error(
-                422,
-                "Failed to parse PDF. The file may be corrupted or scanned.",
-                str(exc),
-            ),
-        )
-
-    # Chunk & index.
-    try:
-        all_chunks: list[Chunk] = []
-        for page in doc.pages:
-            text = "\n".join(page.text_blocks)
-            all_chunks.extend(
-                chunk_by_sections(
-                    text,
-                    source_file=source_path,
-                    page_number=page.number,
-                    paper_id=paper_id,
-                )
-            )
-        if not all_chunks:
-            raise HTTPException(
-                status_code=422,
-                detail=_structured_error(
-                    422,
-                    "No extractable text was found in this PDF.",
-                    "The file may be scanned, image-only, or empty.",
-                ),
-            )
-        from app.services.vector_store import get_store
-
-        vector_store = get_store()
-        vector_store.add_chunks(all_chunks)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("Failed to chunk or index PDF: %s", paper_id)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=_structured_error(
-                500, "Failed to chunk or index the PDF.", str(exc),
-            ),
-        )
-
-    # Build & persist metadata.
-    metadata = {
-        "id": paper_id,
-        "title": doc.title or filename,
-        "filename": filename,
-        "page_count": len(doc.pages),
-        "chunksIndexed": len(all_chunks),
-        "uploadedAt": datetime.now(timezone.utc).isoformat(),
-    }
-    if _R2_ENABLED:
-        metadata["r2_key"] = r2_key
-        meta_ok = upload_fileobj(
-            json.dumps(metadata, ensure_ascii=False).encode("utf-8"),
-            _metadata_r2_key(paper_id),
-        )
-        if not meta_ok:
-            logger.error("Failed to upload metadata to R2 for paper %s", paper_id)
-
-    return metadata
+    ingestion.parse_pdf = parse_pdf
+    return process_pdf(
+        tmp_path,
+        filename,
+        paper_id,
+        source_path=tmp_path,
+        r2_key=r2_key,
+        upload_pdf_to_r2=True,
+    )
 
 # ── Upload endpoint ─────────────────────────────────────────────
 
 @router.post("/papers/upload")
 async def upload_paper(request: Request, file: UploadFile = File(...)) -> dict:
-    """Upload a PDF to R2, parse it, chunk it, and index into the vector store.
-
-    The PDF file is streamed to a temporary file for parsing, then
-    uploaded to R2 for persistent storage. The temp file is removed
-    after processing.
-
-    The ``X-Processing-Timeout`` response header reports the expected
-    processing budget so the frontend can adapt its own timeout.
-    """
+    """Legacy synchronous endpoint. Prefer ``POST /api/v1/jobs/papers/upload``."""
     _t_start = time.monotonic()
 
     # ── Validation ───────────────────────────────────────────────
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=_structured_error(
-                400,
-                "Only PDF files are accepted.",
-                f"Received: {file.filename}",
+                detail=structured_upload_error(
+                    400,
+                    "Only PDF files are accepted.",
+                    f"Received: {file.filename}",
             ),
         )
 
     if _R2_ENABLED and not ensure_bucket():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=_structured_error(
-                503,
-                "Storage unavailable, please retry.",
-                "Could not connect to R2 storage backend.",
+                detail=structured_upload_error(
+                    503,
+                    "Storage unavailable, please retry.",
+                    "Could not connect to R2 storage backend.",
             ),
         )
 
@@ -212,7 +102,7 @@ async def upload_paper(request: Request, file: UploadFile = File(...)) -> dict:
     # ── Stream to temp file ──────────────────────────────────────
     total_read = 0
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
-    r2_key = _pdf_r2_key(paper_id, file.filename) if _R2_ENABLED else ""
+    r2_key = pdf_r2_key(paper_id, file.filename) if _R2_ENABLED else ""
     _stream_time = 0.0
 
     try:
@@ -226,7 +116,7 @@ async def upload_paper(request: Request, file: UploadFile = File(...)) -> dict:
                 os.unlink(tmp.name)
                 raise HTTPException(
                     status_code=413,
-                    detail=_structured_error(
+                    detail=structured_upload_error(
                         413,
                         f"File exceeds the {MAX_FILE_SIZE // (1024 * 1024)} MB limit.",
                         f"Read {total_read} bytes so far.",
@@ -247,7 +137,6 @@ async def upload_paper(request: Request, file: UploadFile = File(...)) -> dict:
             file.filename,
             paper_id,
             r2_key,
-            total_read,
         )
 
         # ── Log timing ───────────────────────────────────────────
@@ -265,7 +154,10 @@ async def upload_paper(request: Request, file: UploadFile = File(...)) -> dict:
         from fastapi.responses import JSONResponse
         return JSONResponse(
             content=metadata,
-            headers={"X-Processing-Timeout": str(round(chunking_timeout, 1))},
+            headers={
+                "X-Processing-Timeout": str(round(chunking_timeout, 1)),
+                "X-Bernorix-Legacy-Endpoint": "/api/v1/jobs/papers/upload",
+            },
         )
 
     except HTTPException:
@@ -274,7 +166,7 @@ async def upload_paper(request: Request, file: UploadFile = File(...)) -> dict:
         logger.exception("Unexpected error during paper upload")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=_structured_error(
+            detail=structured_upload_error(
                 500,
                 "Upload failed.",
                 str(exc),
@@ -297,7 +189,7 @@ def _delete_paper_sync(paper_id: str):
 
     # Remove from R2 if configured.
     if _R2_ENABLED:
-        prefix = f"{_R2_PAPERS_PREFIX}/{paper_id}/"
+        prefix = f"papers/{paper_id}/"
         keys = list_objects(prefix)
         for key in keys:
             if not delete_object(key):
@@ -307,7 +199,7 @@ def _delete_paper_sync(paper_id: str):
     if failed_keys:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=_structured_error(
+            detail=structured_upload_error(
                 503,
                 "Paper deletion incomplete.",
                 f"Failed to delete storage objects: {failed_keys}",
@@ -334,7 +226,7 @@ def _delete_paper_sync(paper_id: str):
         logger.exception("Failed to remove chunks for paper_id=%s", paper_id)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=_structured_error(
+            detail=structured_upload_error(
                 500,
                 "Paper deletion incomplete.",
                 str(exc),
@@ -358,7 +250,7 @@ def _get_paper_metadata_sync(paper_id: str):
     if paper_id in RESERVED_PAPER_IDS or not paper_id.strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=_structured_error(
+            detail=structured_upload_error(
                 400,
                 "Invalid paper_id.",
                 f"'{paper_id}' is a reserved path segment. "
@@ -368,17 +260,17 @@ def _get_paper_metadata_sync(paper_id: str):
     if not _R2_ENABLED:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=_structured_error(
+            detail=structured_upload_error(
                 404,
                 "Paper not found.",
                 "R2 storage is not configured. Metadata is not persisted.",
             ),
         )
-    raw = download_fileobj(_metadata_r2_key(paper_id))
+    raw = download_fileobj(metadata_r2_key(paper_id))
     if raw is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=_structured_error(
+            detail=structured_upload_error(
                 404,
                 "Paper not found.",
                 f"No metadata found for paper_id={paper_id}",
@@ -399,7 +291,7 @@ def _list_papers_sync():
         # When R2 is off, return an empty list — the frontend relies on
         # its own store for paper tracking.
         return {"papers": [], "count": 0}
-    prefix = f"{_R2_PAPERS_PREFIX}/"
+    prefix = f"{R2_PAPERS_PREFIX}/"
     all_keys = list_objects(prefix)
     metadata_keys = [k for k in all_keys if k.endswith("/metadata.json")]
     papers = []

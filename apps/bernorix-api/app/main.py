@@ -1,12 +1,17 @@
 import logging
+import os
+import threading
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.routing import APIRoute
 
+from app.jobs import configure_job_store
+from app.jobs.runner import JOB_WORKER_CONCURRENCY, run_worker_forever
 from app.routers.agent import router as agent_router
 from app.routers.analysis import router as analysis_router
 from app.routers.health import router as health_router
+from app.routers.jobs import router as jobs_router
 from app.routers.models import router as models_router
 from app.routers.papers import router as papers_router
 
@@ -33,6 +38,45 @@ def _log_registered_routes():
             )
 
 
+@app.on_event("startup")
+def _init_job_backend():
+    store = configure_job_store()
+    app.state.job_store = store
+
+    run_in_process_worker = os.getenv("RUN_IN_PROCESS_WORKER", "true").lower() == "true"
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        run_in_process_worker = False
+
+    logger.info(
+        "job backend=%s worker_concurrency=%s run_in_process_worker=%s",
+        type(store).__name__,
+        JOB_WORKER_CONCURRENCY,
+        run_in_process_worker,
+    )
+
+    if run_in_process_worker:
+        stop_event = threading.Event()
+        worker_thread = threading.Thread(
+            target=run_worker_forever,
+            kwargs={"store": store, "stop_event": stop_event},
+            daemon=True,
+            name="bernorix-job-worker",
+        )
+        worker_thread.start()
+        app.state.job_worker_stop_event = stop_event
+        app.state.job_worker_thread = worker_thread
+
+
+@app.on_event("shutdown")
+def _shutdown_job_worker():
+    stop_event = getattr(app.state, "job_worker_stop_event", None)
+    worker_thread = getattr(app.state, "job_worker_thread", None)
+    if stop_event is not None:
+        stop_event.set()
+    if worker_thread is not None and worker_thread.is_alive():
+        worker_thread.join(timeout=5)
+
+
 # CORS — allow only the known frontend origins.
 #
 # We use explicit origins instead of ``["*"]`` because ``allow_credentials=True``
@@ -57,5 +101,6 @@ app.add_middleware(
 app.include_router(agent_router, prefix="/api/v1/agent", tags=["agent"])
 app.include_router(analysis_router)
 app.include_router(health_router, prefix="/api/v1")
+app.include_router(jobs_router)
 app.include_router(models_router)
 app.include_router(papers_router)

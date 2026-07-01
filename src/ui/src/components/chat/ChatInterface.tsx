@@ -4,8 +4,16 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Send, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useStore, type ChatMessage } from "@/store";
-import { useAnalyzeWithRetry } from "@/hooks/useApi";
+import { JobStatusCard } from "@/components/jobs/JobStatusCard";
+import { useStore, type AnalysisResult as StoreAnalysisResult, type ChatMessage } from "@/store";
+import {
+  type AnalyzeWithRetryResponse,
+  isTerminalJobStatus,
+  useCreateAnalyzeWithRetryJob,
+  useJob,
+  useJobEvents,
+  useJobResult,
+} from "@/hooks/useApi";
 import { SuggestionCard } from "./SuggestionCard";
 import { IntegrityBadge } from "@/components/integrity/IntegrityBadge";
 import { ModelSelector } from "./ModelSelector";
@@ -71,7 +79,6 @@ function parseCommand(text: string, modelSyntax?: string): string {
       return "Please add variables and hypotheses to the path diagram first.\n\n**Try:**\n• `Add independent variable for X`\n• `Add H1: X → Y`";
     }
     const syntax = modelSyntax || generateSyntax();
-    store.setUIState({ activeView: "results", isAnalyzing: true });
     return `__RETRY__${syntax}`;
   }
 
@@ -186,38 +193,158 @@ function parseInline(text: string): React.ReactNode {
 
 export function ChatInterface() {
   const [input, setInput] = useState("");
+  const [analysisJobId, setAnalysisJobId] = useState<string | null>(null);
   const messages = useStore((s) => s.chatMessages);
   const addChatMessage = useStore((s) => s.addChatMessage);
-  const isAnalyzing = useStore((s) => s.uiState.isAnalyzing);
   const integrityMode = useStore((s) => s.uiState.integrityMode);
+  const csvFile = useStore((s) => s.csvFile);
+  const setAnalysisResults = useStore((s) => s.setAnalysisResults);
+  const setUIState = useStore((s) => s.setUIState);
   const listRef = useRef<HTMLDivElement>(null);
-  const analyzeWithRetry = useAnalyzeWithRetry();
+  const terminalHandledRef = useRef<string | null>(null);
+  const analyzeWithRetryJob = useCreateAnalyzeWithRetryJob();
+  const analysisJob = useJob(analysisJobId);
+  const analysisEvents = useJobEvents(analysisJobId, analysisJob.data?.status);
+  const analysisResult = useJobResult(analysisJobId, analysisJob.data?.status);
+  const latestEvent = analysisEvents.data?.[analysisEvents.data.length - 1];
+
+  useEffect(() => {
+    const savedJobId = window.localStorage.getItem("analyx-active-job-id");
+    if (savedJobId) {
+      setAnalysisJobId(savedJobId);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (analysisJobId) {
+      window.localStorage.setItem("analyx-active-job-id", analysisJobId);
+      return;
+    }
+    window.localStorage.removeItem("analyx-active-job-id");
+  }, [analysisJobId]);
 
   useEffect(() => {
     listRef.current?.scrollTo({
       top: listRef.current.scrollHeight,
       behavior: "smooth",
     });
-  }, [messages]);
+  }, [messages, latestEvent?.id]);
+
+  useEffect(() => {
+    const status = analysisJob.data?.status;
+    if (!analysisJobId || !status || !isTerminalJobStatus(status) || !analysisResult.data) {
+      return;
+    }
+
+    const handledKey = `${analysisJobId}:${status}`;
+    if (terminalHandledRef.current === handledKey) {
+      return;
+    }
+    terminalHandledRef.current = handledKey;
+
+    const payload = analysisResult.data.result;
+
+    if (status === "completed" || status === "completed_with_warnings") {
+      if (payload && typeof payload === "object" && "final_result" in payload) {
+        const retryResult = payload as AnalyzeWithRetryResponse;
+        setAnalysisResults(retryResult.final_result as StoreAnalysisResult);
+        setUIState({ activeView: "results" });
+
+        if (!retryResult.success && retryResult.final_suggestion) {
+          addChatMessage({
+            id: crypto.randomUUID(),
+            role: "assistant",
+            text: `Analysis completed with warnings after ${retryResult.total_attempts} attempt(s). ${retryResult.final_suggestion.description}`,
+            timestamp: Date.now(),
+            suggestion: {
+              ...retryResult.final_suggestion,
+              attempt: retryResult.total_attempts,
+            },
+          });
+        } else {
+          addChatMessage({
+            id: crypto.randomUUID(),
+            role: "assistant",
+            text: "Analyx completed the background analysis. The result is ready.",
+            timestamp: Date.now(),
+          });
+        }
+        return;
+      }
+
+      if (payload && typeof payload === "object" && "status" in payload) {
+        setAnalysisResults(payload as StoreAnalysisResult);
+        setUIState({ activeView: "results" });
+        addChatMessage({
+          id: crypto.randomUUID(),
+          role: "assistant",
+          text:
+            status === "completed_with_warnings"
+              ? "Analyx completed the background analysis with warnings. Review the result panel."
+              : "Analyx completed the background analysis. The result is ready.",
+          timestamp: Date.now(),
+        });
+      }
+      return;
+    }
+
+    addChatMessage({
+      id: crypto.randomUUID(),
+      role: "assistant",
+      text:
+        analysisJob.data?.error_message ||
+        latestEvent?.message ||
+        "Background analysis did not complete successfully.",
+      timestamp: Date.now(),
+    });
+  }, [
+    addChatMessage,
+    analysisJob.data,
+    analysisJobId,
+    analysisResult.data,
+    latestEvent?.message,
+    setAnalysisResults,
+    setUIState,
+  ]);
+
+  const startBackgroundAnalysis = useCallback(
+    (syntax: string) => {
+      terminalHandledRef.current = null;
+      analyzeWithRetryJob.mutate(
+        {
+          method: "pls_sem",
+          model_syntax: syntax,
+          data_file_path: csvFile ?? "",
+          max_retries: 2,
+        },
+        {
+          onSuccess: (job) => {
+            setAnalysisJobId(job.job_id);
+            addChatMessage({
+              id: crypto.randomUUID(),
+              role: "assistant",
+              text: "Analyx has started this analysis in the background. You can leave and return later.",
+              timestamp: Date.now(),
+            });
+          },
+        }
+      );
+    },
+    [addChatMessage, analyzeWithRetryJob, csvFile]
+  );
 
   const handleApplySuggestion = useCallback(
-    (suggestion: NonNullable<ChatMessage["suggestion"]>) => {
+    (_suggestion: NonNullable<ChatMessage["suggestion"]>) => {
       const syntax = generateSyntax();
       if (!syntax) return;
-
-      analyzeWithRetry.mutate({
-        method: "pls_sem",
-        model_syntax: syntax,
-        data_file_path: "",
-        max_retries: 2,
-      });
+      startBackgroundAnalysis(syntax);
     },
-    [analyzeWithRetry]
+    [startBackgroundAnalysis]
   );
 
   const handleSend = useCallback(() => {
     const text = input.trim();
-    if (!text || isAnalyzing) return;
+    if (!text || analyzeWithRetryJob.isPending) return;
     setInput("");
 
     addChatMessage({
@@ -231,12 +358,7 @@ export function ChatInterface() {
 
     if (reply.startsWith("__RETRY__")) {
       const syntax = reply.replace("__RETRY__", "");
-      analyzeWithRetry.mutate({
-        method: "pls_sem",
-        model_syntax: syntax,
-        data_file_path: "",
-        max_retries: 2,
-      });
+      startBackgroundAnalysis(syntax);
       return;
     }
 
@@ -248,7 +370,7 @@ export function ChatInterface() {
         timestamp: Date.now(),
       });
     }, 300);
-  }, [input, isAnalyzing, addChatMessage, analyzeWithRetry]);
+  }, [input, analyzeWithRetryJob.isPending, addChatMessage, startBackgroundAnalysis]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -273,6 +395,19 @@ export function ChatInterface() {
             />
           ))}
         </AnimatePresence>
+
+        {analysisJob.data && (
+          <div className="px-1">
+            <JobStatusCard
+              job={analysisJob.data}
+              latestEvent={latestEvent}
+              onViewResult={() => {
+                setUIState({ activeView: "results" });
+                analysisResult.refetch();
+              }}
+            />
+          </div>
+        )}
       </div>
 
       <div className="border-t border-zinc-200 p-3 pt-2 dark:border-zinc-800">
@@ -299,17 +434,17 @@ export function ChatInterface() {
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={
-              isAnalyzing
-                ? "Analysis in progress..."
+              analyzeWithRetryJob.isPending
+                ? "Starting background analysis..."
                 : "Type a command or ask a question..."
             }
-            disabled={isAnalyzing}
+            disabled={analyzeWithRetryJob.isPending}
             className="flex-1 rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-2.5 text-sm outline-none transition-colors focus:border-zinc-400 focus:bg-white dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:focus:border-zinc-500 dark:focus:bg-zinc-700"
           />
           <Button
             size="icon"
             onClick={handleSend}
-            disabled={!input.trim() || isAnalyzing}
+            disabled={!input.trim() || analyzeWithRetryJob.isPending}
             className="shrink-0 rounded-xl"
           >
             <Send className="h-4 w-4" />

@@ -4,36 +4,30 @@ import { useState, useCallback, useRef } from "react";
 import axios from "axios";
 import { useStore, type Paper } from "@/store";
 import { useToastStore } from "@/store/toastStore";
-
-const api = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000",
-});
+import {
+  api,
+  type Job,
+  type JobEvent,
+  type JobResultResponse,
+  isTerminalJobStatus,
+} from "@/hooks/useApi";
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
-const EXTRACT_DIAGRAM_TIMEOUT_MS = 180_000; // 3 minutes
 
-// ── Dynamic timeout formulas ────────────────────────────────────
-
-/** Group 1a: Upload transfer timeout (frontend → backend).
- *  Base 3.5s for ≤1 MB. Add 0.35s per extra 100 KB. */
 function calcUploadTransferTimeout(fileSizeBytes: number): number {
   const BASE_MS = 3500;
-  const THRESHOLD = 1_048_576; // 1 MB
-  const STEP = 102_400;        // 100 KB
+  const THRESHOLD = 1_048_576;
+  const STEP = 102_400;
   const PENALTY_MS = 350;
   if (fileSizeBytes <= THRESHOLD) return BASE_MS;
   const extra = Math.ceil((fileSizeBytes - THRESHOLD) / STEP);
   return BASE_MS + extra * PENALTY_MS;
 }
 
-/** Group 2 (frontend mirror): chunking & embedding timeout.
- *  Matches the backend ``calc_chunking_timeout`` so the frontend knows
- *  how long the server might take.
- *  Base 60s for ≤0.4 MB. Add 20s per extra 0.1 MB. Cap at 300 s. */
 function calcChunkingTimeout(fileSizeBytes: number): number {
   const BASE_MS = 60_000;
-  const THRESHOLD = 419_430;  // ~0.4 MB
-  const STEP = 104_857;       // ~0.1 MB
+  const THRESHOLD = 419_430;
+  const STEP = 104_857;
   const PENALTY_MS = 20_000;
   const MAX_MS = 300_000;
   if (fileSizeBytes <= THRESHOLD) return BASE_MS;
@@ -41,16 +35,17 @@ function calcChunkingTimeout(fileSizeBytes: number): number {
   return Math.min(BASE_MS + extra * PENALTY_MS, MAX_MS);
 }
 
-/** Total upload request timeout: transfer time + backend processing time. */
 function calcTotalUploadTimeout(fileSizeBytes: number): number {
   return calcUploadTransferTimeout(fileSizeBytes) + calcChunkingTimeout(fileSizeBytes);
 }
 
-// ── Helpers ─────────────────────────────────────────────────────
-
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
+}
+
+async function sleep(ms: number) {
+  await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 interface UploadProgress {
@@ -73,17 +68,32 @@ export function usePaperUpload(): UsePaperUploadReturn {
   const [progress, setProgress] = useState<UploadProgress | null>(null);
   const addPaper = useStore((s) => s.addPaper);
   const addToast = useToastStore((s) => s.addToast);
-
   const setPathDiagram = useStore((s) => s.setPathDiagram);
   const setUIState = useStore((s) => s.setUIState);
   const t0 = useRef(0);
-  const progressInterval = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const pollJobUntilTerminal = useCallback(
+    async (jobId: string, onUpdate: (job: Job, latestEvent?: JobEvent) => void) => {
+      while (true) {
+        const [{ data: job }, { data: events }] = await Promise.all([
+          api.get(`/api/v1/jobs/${jobId}`),
+          api.get(`/api/v1/jobs/${jobId}/events`),
+        ]);
+        const latestEvent = (events as JobEvent[]).at(-1);
+        onUpdate(job as Job, latestEvent);
+        if (isTerminalJobStatus((job as Job).status)) {
+          return job as Job;
+        }
+        await sleep(1500);
+      }
+    },
+    []
+  );
 
   const upload = useCallback(
     async (file: File) => {
       setError(null);
 
-      // ── Client-side validation ──────────────────────────────
       if (!file.name.toLowerCase().endsWith(".pdf")) {
         const msg = "Only PDF files are accepted.";
         setError(msg);
@@ -98,59 +108,75 @@ export function usePaperUpload(): UsePaperUploadReturn {
         return;
       }
 
-      // ── Calculate dynamic timeouts ──────────────────────────
       const uploadTimeout = calcTotalUploadTimeout(file.size);
       const uploadTransferOnly = calcUploadTransferTimeout(file.size);
-      const extractionTimeout = EXTRACT_DIAGRAM_TIMEOUT_MS;
 
-      // ── Start progress tracking ─────────────────────────────
       setIsUploading(true);
       t0.current = Date.now();
       setProgress({
-        estimatedMs: uploadTimeout + extractionTimeout,
+        estimatedMs: uploadTimeout,
         elapsedMs: 0,
-        percent: 0,
-        label: "Uploading & processing...",
+        percent: 5,
+        label: "Uploading PDF to start a background ingestion job...",
       });
-      progressInterval.current = setInterval(() => {
-        const elapsed = Date.now() - t0.current;
-        const estimatedTotal = uploadTimeout + extractionTimeout;
-        const pct = Math.min(99, Math.round((elapsed / estimatedTotal) * 100));
-        setProgress((prev) =>
-          prev
-            ? {
-                ...prev,
-                elapsedMs: elapsed,
-                percent: pct,
-                label:
-                  pct > 80
-                    ? `Almost done… (${formatDuration(elapsed)} / ~${formatDuration(estimatedTotal)})`
-                    : `Processing large file… ~${formatDuration(estimatedTotal)}`,
-              }
-            : prev,
-        );
-      }, 500);
 
-      // ── Log payload ─────────────────────────────────────────
-      console.log("[Upload] file size:", file.size, "uploadTimeout(total):", uploadTimeout, "uploadTransfer:", uploadTransferOnly, "extractionTimeout:", extractionTimeout);
+      console.log(
+        "[Upload] file size:",
+        file.size,
+        "uploadTimeout(total):",
+        uploadTimeout,
+        "uploadTransfer:",
+        uploadTransferOnly
+      );
+
       const form = new FormData();
       form.append("file", file);
-      for (const [k, v] of form.entries()) {
-        console.log(`  ${k}:`, v instanceof File ? `File(name=${v.name}, size=${v.size}, type=${v.type})` : v);
-      }
 
       try {
-        const { data } = await api.post("/api/v1/papers/upload", form, {
+        const { data } = await api.post("/api/v1/jobs/papers/upload", form, {
           timeout: uploadTimeout,
           headers: { "X-Upload-Timeout": String(uploadTimeout) },
         });
 
-        clearInterval(progressInterval.current!);
-        progressInterval.current = null;
+        setProgress({
+          estimatedMs: uploadTimeout,
+          elapsedMs: Date.now() - t0.current,
+          percent: 12,
+          label: "Paper uploaded. Ingesting it in the background...",
+        });
 
-        if (data.warning || !data.chunksIndexed) {
+        const ingestionJob = await pollJobUntilTerminal(
+          data.job_id as string,
+          (job, latestEvent) => {
+            setProgress({
+              estimatedMs: uploadTimeout,
+              elapsedMs: Date.now() - t0.current,
+              percent: Math.max(12, job.progress_percent),
+              label: latestEvent?.message || `Paper ingestion is ${job.status.replaceAll("_", " ")}.`,
+            });
+          }
+        );
+
+        if (ingestionJob.status !== "completed" && ingestionJob.status !== "completed_with_warnings") {
+          const msg = ingestionJob.error_message || "Paper ingestion did not complete successfully.";
+          setError(msg);
+          addToast({ message: msg, type: "error" });
+          setProgress(null);
+          return;
+        }
+
+        const { data: ingestionResultResponse } = await api.get(`/api/v1/jobs/${data.job_id}/result`);
+        const paperResult = (ingestionResultResponse as JobResultResponse).result as {
+          id: string;
+          title: string;
+          chunksIndexed: number;
+          uploadedAt: string;
+          warning?: string;
+        } | null;
+
+        if (!paperResult?.chunksIndexed) {
           const msg =
-            data.warning ||
+            paperResult?.warning ||
             "The PDF uploaded, but no searchable text was indexed. Try a text-based PDF.";
           setError(msg);
           addToast({ message: msg, type: "error" });
@@ -159,76 +185,83 @@ export function usePaperUpload(): UsePaperUploadReturn {
         }
 
         const paper: Paper = {
-          id: data.id,
-          title: data.title,
-          chunksIndexed: data.chunksIndexed,
-          uploadedAt: new Date(data.uploadedAt).toLocaleDateString(),
+          id: paperResult.id,
+          title: paperResult.title,
+          chunksIndexed: paperResult.chunksIndexed,
+          uploadedAt: new Date(paperResult.uploadedAt).toLocaleDateString(),
         };
         addPaper(paper);
         addToast({ message: "Paper uploaded successfully!", type: "success" });
 
-        // ── Update progress for analysis phase ────────────────
-        setProgress((prev) =>
-          prev ? { ...prev, label: `Extracting diagram… ~${formatDuration(extractionTimeout)}` } : prev,
+        setUIState({ isExtracting: true });
+        setProgress({
+          estimatedMs: uploadTimeout,
+          elapsedMs: Date.now() - t0.current,
+          percent: 20,
+          label: "Extracting the paper diagram in the background...",
+        });
+
+        const { data: extractAccepted } = await api.post("/api/v1/jobs/extract-diagram", {
+          paper_ids: [paper.id],
+        });
+
+        const extractJob = await pollJobUntilTerminal(
+          extractAccepted.job_id as string,
+          (job, latestEvent) => {
+            setProgress({
+              estimatedMs: uploadTimeout,
+              elapsedMs: Date.now() - t0.current,
+              percent: Math.max(20, job.progress_percent),
+              label: latestEvent?.message || `Diagram extraction is ${job.status.replaceAll("_", " ")}.`,
+            });
+          }
         );
 
-        // ── Auto-extract path diagram ─────────────────────────
-        setUIState({ isExtracting: true });
-        const paperIds = [paper.id];
-        console.log("[Extract Diagram] POST body:", JSON.stringify({ paper_ids: paperIds }));
-
-        try {
-          const { data: diagram } = await api.post(
-            "/api/v1/agent/extract-diagram",
-            { paper_ids: paperIds },
-            { timeout: extractionTimeout },
+        if (extractJob.status === "completed" || extractJob.status === "completed_with_warnings") {
+          const { data: extractResultResponse } = await api.get(
+            `/api/v1/jobs/${extractAccepted.job_id}/result`
           );
-
-          console.log("[Extract Diagram] Response:", diagram);
+          const diagram = (extractResultResponse as JobResultResponse).result as {
+            nodes?: { id: string; label: string; type: "INDEPENDENT" | "MEDIATOR" | "DEPENDENT" | "CONTROL" }[];
+            edges?: { source_id: string; target_id: string; hypothesis_label: string }[];
+            warning?: string;
+          } | null;
 
           if (diagram?.warning) {
             addToast({ message: diagram.warning, type: "info" });
           }
 
-          if (diagram?.nodes?.length > 0 || diagram?.edges?.length > 0) {
+          if (diagram?.nodes?.length || diagram?.edges?.length) {
             setPathDiagram({
               nodes: diagram.nodes ?? [],
               edges: diagram.edges ?? [],
             });
             addToast({
-              message: `Extracted ${diagram.nodes.length} variables from paper.`,
+              message: `Extracted ${diagram.nodes?.length ?? 0} variables from paper.`,
               type: "success",
             });
-          } else if (!diagram?.warning) {
+          } else {
             addToast({
               message: "No variables found automatically. Drag nodes to build your diagram manually.",
               type: "info",
             });
           }
-        } catch (err) {
-          console.error("[Extract Diagram] Network error:", err);
-          const isExtractionTimeout =
-            err instanceof axios.AxiosError && err.code === "ECONNABORTED";
+        } else {
           addToast({
-            message: isExtractionTimeout
-              ? "Extraction is taking longer than expected. Please wait..."
-              : "Auto-extraction unavailable. Add variables manually on the diagram canvas.",
+            message:
+              extractJob.error_message ||
+              "Auto-extraction did not complete. Add variables manually on the diagram canvas.",
             type: "info",
           });
-        } finally {
-          setUIState({ isExtracting: false });
-          setProgress(null);
         }
+
+        setProgress(null);
       } catch (err: unknown) {
-        clearInterval(progressInterval.current!);
-        progressInterval.current = null;
         const elapsed = Date.now() - t0.current;
         console.error("[Upload] Failed after", elapsed, "ms (timeout was", uploadTimeout, "ms)");
         const isTimeout = err instanceof axios.AxiosError && err.code === "ECONNABORTED";
         const responseDetail =
-          err instanceof axios.AxiosError
-            ? err.response?.data?.detail
-            : null;
+          err instanceof axios.AxiosError ? err.response?.data?.detail : null;
         const serverMessage =
           typeof responseDetail === "string"
             ? responseDetail
@@ -237,17 +270,18 @@ export function usePaperUpload(): UsePaperUploadReturn {
           ? `Upload timed out after ${formatDuration(uploadTimeout)}. Try a smaller file or try again.`
           : serverMessage
             ? String(serverMessage)
-          : err instanceof Error
-            ? err.message
-            : "Upload failed. Please try again.";
+            : err instanceof Error
+              ? err.message
+              : "Upload failed. Please try again.";
         setError(msg);
         addToast({ message: msg, type: "error" });
         setProgress(null);
       } finally {
+        setUIState({ isExtracting: false });
         setIsUploading(false);
       }
     },
-    [addPaper, addToast, setPathDiagram, setUIState],
+    [addPaper, addToast, pollJobUntilTerminal, setPathDiagram, setUIState]
   );
 
   return { upload, isUploading, error, progress };

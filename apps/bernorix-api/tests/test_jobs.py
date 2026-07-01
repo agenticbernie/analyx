@@ -1,0 +1,206 @@
+import asyncio
+import time
+
+import httpx
+import pytest
+
+from app.jobs import reset_job_store, set_job_store
+from app.jobs.runner import run_worker_once
+from app.jobs.store import InMemoryJobStore
+from app.main import app
+
+
+def request(method: str, path: str, **kwargs):
+    async def _request():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.request(method, path, **kwargs)
+
+    return asyncio.run(_request())
+
+
+@pytest.fixture()
+def job_store():
+    store = InMemoryJobStore()
+    set_job_store(store)
+    yield store
+    reset_job_store()
+
+
+def test_job_creation_returns_job_id_quickly(job_store):
+    started = time.monotonic()
+    response = request(
+        "POST",
+        "/api/v1/jobs/analyze",
+        json={
+            "method": "descriptive",
+            "model_syntax": "Y ~ X",
+            "data_file_path": "/tmp/data.csv",
+            "options": {},
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["job_id"]
+    assert time.monotonic() - started < 1
+
+
+def test_job_creation_does_not_call_llm(job_store, monkeypatch):
+    called = {"value": False}
+
+    def fake_call_llm(*args, **kwargs):
+        called["value"] = True
+        raise AssertionError("LLM should not be called on job creation")
+
+    monkeypatch.setattr("app.agent.orchestrator.call_llm", fake_call_llm)
+
+    response = request(
+        "POST",
+        "/api/v1/jobs/extract-diagram",
+        json={"paper_ids": ["paper1"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "queued"
+    assert called["value"] is False
+
+
+def test_job_status_endpoint_returns_queued_running_completed(job_store):
+    job = job_store.create_job("analyze", {"method": "descriptive"})
+    queued = request("GET", f"/api/v1/jobs/{job.job_id}")
+    assert queued.status_code == 200
+    assert queued.json()["status"] == "queued"
+
+    job_store.update_job_status(job.job_id, "running", progress_percent=35)
+    running = request("GET", f"/api/v1/jobs/{job.job_id}")
+    assert running.status_code == 200
+    assert running.json()["status"] == "running"
+    assert running.json()["progress_percent"] == 35
+
+    job_store.update_job_status(
+        job.job_id,
+        "completed",
+        progress_percent=100,
+        result_summary={"status": "success"},
+    )
+    completed = request("GET", f"/api/v1/jobs/{job.job_id}")
+    assert completed.status_code == 200
+    assert completed.json()["status"] == "completed"
+
+
+def test_events_endpoint_returns_ordered_events(job_store):
+    job = job_store.create_job("analyze", {"method": "descriptive"})
+    job_store.append_event(job.job_id, "queued", "Queued", 0)
+    job_store.append_event(job.job_id, "running", "Running", 50)
+    job_store.append_event(job.job_id, "completed", "Done", 100)
+
+    response = request("GET", f"/api/v1/jobs/{job.job_id}/events")
+
+    assert response.status_code == 200
+    stages = [event["stage"] for event in response.json()]
+    assert stages == ["queued", "running", "completed"]
+
+
+def test_result_endpoint_does_not_500_before_completion(job_store):
+    job = job_store.create_job("analyze", {"method": "descriptive"})
+
+    response = request("GET", f"/api/v1/jobs/{job.job_id}/result")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "queued"
+    assert response.json()["result"] is None
+
+
+def test_worker_can_run_mocked_analyze_job(job_store, monkeypatch):
+    from app.core.schema import AnalysisResult
+
+    monkeypatch.setattr(
+        "app.jobs.tasks.core.run_analysis",
+        lambda _request: AnalysisResult(
+            status="success",
+            coefficients={"x->y": 0.42},
+            p_values={"x->y": 0.01},
+            fit_indices={"cfi": 0.95},
+            error_message=None,
+            execution_time_ms=12.5,
+        ),
+    )
+
+    job = job_store.create_job(
+        "analyze",
+        {
+            "method": "descriptive",
+            "model_syntax": "Y ~ X",
+            "data_file_path": "/tmp/data.csv",
+            "options": {},
+        },
+    )
+
+    assert run_worker_once(job_store) is True
+    stored = job_store.get_job(job.job_id)
+    assert stored is not None
+    assert stored.status == "completed"
+    assert stored.result_summary["status"] == "success"
+
+
+def test_failed_llm_call_becomes_failed_recoverable(job_store, monkeypatch):
+    monkeypatch.setattr(
+        "app.jobs.tasks.retrieve_paper_context",
+        lambda _paper_ids, max_chars=None: ("research context", 1, False),
+    )
+    monkeypatch.setattr("app.jobs.tasks.call_llm", lambda *args, **kwargs: ({}, None))
+    monkeypatch.setattr(
+        "app.jobs.tasks.extract_diagram_from_response",
+        lambda _response: (
+            None,
+            "LLM provider failed: LLM call failed after 2 attempts. Rate limit 429",
+        ),
+    )
+
+    job = job_store.create_job("extract_diagram", {"paper_ids": ["paper1"]})
+
+    assert run_worker_once(job_store) is True
+    stored = job_store.get_job(job.job_id)
+    assert stored is not None
+    assert stored.status == "failed_recoverable"
+    assert "429" in (stored.error_message or "")
+
+
+def test_existing_sync_endpoints_still_import_and_route_correctly(job_store):
+    analyze = request(
+        "POST",
+        "/api/v1/analyze",
+        json={
+            "method": "efa",
+            "model_syntax": "F =~ x + y",
+            "data_file_path": "/tmp/missing.csv",
+        },
+    )
+    assert analyze.status_code == 422
+
+    analyze_retry = request(
+        "POST",
+        "/api/v1/analyze/with-retry",
+        json={
+            "method": "pls_sem",
+            "model_syntax": "Y ~ X",
+            "data_file_path": "/tmp/missing.csv",
+            "max_retries": 1,
+        },
+    )
+    assert analyze_retry.status_code == 200
+
+    extract = request("POST", "/api/v1/agent/extract-diagram", json={"paper_ids": []})
+    assert extract.status_code == 200
+
+    jobs = request(
+        "POST",
+        "/api/v1/jobs/analyze",
+        json={
+            "method": "descriptive",
+            "model_syntax": "Y ~ X",
+            "data_file_path": "/tmp/missing.csv",
+            "options": {},
+        },
+    )
+    assert jobs.status_code == 200

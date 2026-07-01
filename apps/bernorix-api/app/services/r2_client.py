@@ -1,13 +1,10 @@
-"""Cloudflare R2 S3-compatible storage client.
-
-Provides upload, download, list, and delete operations for the
-``bernorix-papers`` bucket. All operations log for debugging.
-"""
+"""Cloudflare R2 S3-compatible storage client."""
 
 import io
+import json
 import logging
 import os
-from typing import List, Optional
+from typing import Any, List, Optional
 
 import boto3
 from botocore.config import Config as BotoConfig
@@ -162,3 +159,33 @@ def delete_object(key: str) -> bool:
     except (ClientError, BotoCoreError) as exc:
         logger.exception("R2 delete failed: key=%s", key)
         return False
+
+
+def put_job_artifact(job_id: str, name: str, data_bytes_or_json: Any) -> str:
+    """Store a job artifact in R2 and return the object key."""
+    if not _R2_ENABLED:
+        raise RuntimeError("R2 is required for large job artifacts.")
+
+    key = f"jobs/{job_id}/{name.lstrip('/')}"
+    if isinstance(data_bytes_or_json, (bytes, bytearray)):
+        payload = bytes(data_bytes_or_json)
+    elif isinstance(data_bytes_or_json, str):
+        payload = data_bytes_or_json.encode("utf-8")
+    else:
+        payload = json.dumps(data_bytes_or_json, ensure_ascii=False).encode("utf-8")
+
+    if not upload_fileobj(payload, key):
+        raise RuntimeError(f"Failed to upload job artifact: {key}")
+    return key
+
+
+def get_job_artifact(r2_key: str) -> Any:
+    """Retrieve a job artifact from R2, parsing JSON when possible."""
+    raw = download_fileobj(r2_key)
+    if raw is None:
+        raise FileNotFoundError(f"Job artifact not found in R2: {r2_key}")
+
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return raw

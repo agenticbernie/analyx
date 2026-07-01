@@ -1,11 +1,10 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import axios from "axios";
 import { useStore } from "@/store";
 
-const api = axios.create({
+export const api = axios.create({
   baseURL: process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000",
-  timeout: 30000,
-  headers: { "Content-Type": "application/json" },
+  timeout: 10000,
 });
 
 export interface AnalysisRequestPayload {
@@ -64,6 +63,74 @@ export interface AnalyzeWithRetryResponse {
   };
 }
 
+export type JobStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "completed_with_warnings"
+  | "failed_recoverable"
+  | "failed"
+  | "cancelled";
+
+export interface Job {
+  job_id: string;
+  job_type: string;
+  status: JobStatus;
+  progress_percent: number;
+  mode: string;
+  estimated_time_range?: string | null;
+  request_payload: Record<string, unknown>;
+  result_summary?: unknown;
+  result_artifact_key?: string | null;
+  error_message?: string | null;
+  created_at: string;
+  updated_at: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface JobEvent {
+  id: number;
+  job_id: string;
+  timestamp: string;
+  stage: string;
+  message: string;
+  progress_percent: number;
+}
+
+export interface JobAcceptedResponse {
+  job_id: string;
+  status: JobStatus;
+  mode: string;
+  estimated_time_range?: string | null;
+  status_url: string;
+}
+
+export interface JobResultResponse {
+  job_id: string;
+  status: JobStatus;
+  progress_percent: number;
+  result: unknown | null;
+  artifact_key?: string | null;
+}
+
+export function isTerminalJobStatus(status?: string | null): boolean {
+  return Boolean(
+    status &&
+      [
+        "completed",
+        "completed_with_warnings",
+        "failed_recoverable",
+        "failed",
+        "cancelled",
+      ].includes(status)
+  );
+}
+
+function getJobPollInterval(status?: string | null) {
+  return isTerminalJobStatus(status) ? false : 1500;
+}
+
 export function useAnalyze() {
   const setAnalysisResults = useStore((s) => s.setAnalysisResults);
   const setUIState = useStore((s) => s.setUIState);
@@ -104,7 +171,9 @@ export function useAnalyzeWithRetry() {
       data_file_path: string;
       max_retries?: number;
     }) =>
-      api.post("/api/v1/analyze/with-retry", payload).then((r) => r.data as AnalyzeWithRetryResponse),
+      api
+        .post("/api/v1/analyze/with-retry", payload)
+        .then((r) => r.data as AnalyzeWithRetryResponse),
     onMutate: () => {
       setUIState({ isAnalyzing: true });
     },
@@ -136,6 +205,82 @@ export function useAnalyzeWithRetry() {
       });
       setUIState({ isAnalyzing: false, activeView: "results" });
     },
+  });
+}
+
+export function useCreateExtractDiagramJob() {
+  return useMutation({
+    mutationFn: (payload: { paper_ids: string[] }) =>
+      api
+        .post("/api/v1/jobs/extract-diagram", payload)
+        .then((r) => r.data as JobAcceptedResponse),
+  });
+}
+
+export function useCreateAnalyzeJob() {
+  const setUIState = useStore((s) => s.setUIState);
+
+  return useMutation({
+    mutationFn: (payload: AnalysisRequestPayload) =>
+      api.post("/api/v1/jobs/analyze", payload).then((r) => r.data as JobAcceptedResponse),
+    onMutate: () => {
+      setUIState({ isAnalyzing: true });
+    },
+    onSettled: () => {
+      setUIState({ isAnalyzing: false });
+    },
+  });
+}
+
+export function useCreateAnalyzeWithRetryJob() {
+  const setUIState = useStore((s) => s.setUIState);
+
+  return useMutation({
+    mutationFn: (payload: {
+      method: AnalysisRequestPayload["method"];
+      model_syntax: string;
+      data_file_path: string;
+      options?: Record<string, unknown>;
+      max_retries?: number;
+    }) =>
+      api
+        .post("/api/v1/jobs/analyze-with-retry", payload)
+        .then((r) => r.data as JobAcceptedResponse),
+    onMutate: () => {
+      setUIState({ isAnalyzing: true });
+    },
+    onSettled: () => {
+      setUIState({ isAnalyzing: false });
+    },
+  });
+}
+
+export function useJob(jobId: string | null) {
+  return useQuery({
+    queryKey: ["job", jobId],
+    queryFn: () => api.get(`/api/v1/jobs/${jobId}`).then((r) => r.data as Job),
+    enabled: Boolean(jobId),
+    refetchInterval: (query) => getJobPollInterval((query.state.data as Job | undefined)?.status),
+  });
+}
+
+export function useJobEvents(jobId: string | null, status?: string | null) {
+  return useQuery({
+    queryKey: ["job-events", jobId],
+    queryFn: () =>
+      api.get(`/api/v1/jobs/${jobId}/events`).then((r) => r.data as JobEvent[]),
+    enabled: Boolean(jobId),
+    refetchInterval: getJobPollInterval(status),
+  });
+}
+
+export function useJobResult(jobId: string | null, status?: string | null) {
+  return useQuery({
+    queryKey: ["job-result", jobId],
+    queryFn: () =>
+      api.get(`/api/v1/jobs/${jobId}/result`).then((r) => r.data as JobResultResponse),
+    enabled: Boolean(jobId),
+    refetchInterval: getJobPollInterval(status),
   });
 }
 

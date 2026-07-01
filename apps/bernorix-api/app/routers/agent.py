@@ -6,17 +6,20 @@ All endpoints are registered under ``/api/v1/agent/`` from the
 
 import json
 import logging
+import os
 import time
-from typing import Dict, List, Tuple
+from typing import Dict, List
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 from pydantic import BaseModel, Field
 
 from app.agent.prompts import SYSTEM_PROMPT, build_agent_prompt
 from app.agent.tools import EXTRACT_PATH_DIAGRAM
+from app.services.paper_context import retrieve_paper_context
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["agent"])
+MAX_EXTRACT_CONTEXT_CHARS = int(os.getenv("MAX_EXTRACT_CONTEXT_CHARS", "120000"))
 
 
 def _raw_response_preview(response: Dict, max_chars: int = 2000) -> str:
@@ -66,53 +69,24 @@ class ExtractDiagramRequest(BaseModel):
     )
 
 
-def _retrieve_paper_context(paper_ids: List[str]) -> Tuple[str, int]:
-    """Retrieve concatenated chunk text for the given paper IDs.
-
-    Queries the vector store by exact ``paper_id`` metadata and joins all
-    matching chunks into a single context string.
-    """
-    from app.services.vector_store import get_store
-
-    store = get_store()
-    parts: List[str] = []
-    chunks_found_count = 0
-
-    for pid in paper_ids:
-        chunks = store.get_chunks_by_source(pid)
-        chunks_found_count += len(chunks)
-        logger.info("extract-diagram: paper_id=%s chunks_found_count=%d", pid, len(chunks))
-        if not chunks:
-            logger.info("No chunks found for paper_id=%s", pid)
-            continue
-        header = f"--- Paper: {pid} ---"
-        texts = [c["text"] for c in chunks if c.get("text")]
-        parts.append(header)
-        parts.extend(texts)
-
-    return ("\n\n".join(parts) if parts else "", chunks_found_count)
+def _retrieve_paper_context(paper_ids: List[str]):
+    """Compatibility wrapper retained for tests and older imports."""
+    return retrieve_paper_context(paper_ids, max_chars=MAX_EXTRACT_CONTEXT_CHARS)
 
 
 @router.post("/extract-diagram")
-async def extract_diagram(body: ExtractDiagramRequest):
-    """Extract a path diagram from uploaded papers using the LLM.
-
-    Accepts a list of paper IDs, retrieves their content from the
-    vector store, feeds it to the LLM with the
-    ``extract_path_diagram`` tool, and returns validated Abstract
-    Logic JSON (nodes + edges).
-
-    If extraction fails for any reason, returns an empty diagram
-    with a ``warning`` field so the frontend never sees an HTTP
-    error.
-
-    A dynamic analysis timeout budget is logged from the total context
-    size; the LLM client enforces its own provider timeout.
-    """
+async def extract_diagram(body: ExtractDiagramRequest, response: Response):
+    """Legacy synchronous endpoint. Prefer ``POST /api/v1/jobs/extract-diagram``."""
     _t0 = time.monotonic()
+    response.headers["X-Bernorix-Legacy-Endpoint"] = "/api/v1/jobs/extract-diagram"
     logger.info("extract-diagram: incoming paper_ids=%s", body.paper_ids)
 
-    context, chunks_found_count = _retrieve_paper_context(body.paper_ids)
+    context_payload = _retrieve_paper_context(body.paper_ids)
+    if len(context_payload) == 2:
+        context, chunks_found_count = context_payload
+        truncated = False
+    else:
+        context, chunks_found_count, truncated = context_payload
     if not context:
         elapsed_ms = (time.monotonic() - _t0) * 1000.0
         logger.info(
@@ -187,6 +161,11 @@ async def extract_diagram(body: ExtractDiagramRequest):
                 "warning": _extraction_warning(error),
             }
 
+        if truncated:
+            diagram["warning"] = (
+                "Large legacy sync requests may exceed browser timeouts. "
+                "Use /api/v1/jobs/extract-diagram for durable background execution."
+            )
         return diagram
     except Exception as exc:
         elapsed_ms = (time.monotonic() - _t0) * 1000.0

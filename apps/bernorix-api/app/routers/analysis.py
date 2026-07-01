@@ -1,7 +1,6 @@
-import re
 from typing import Dict, List, Literal, Optional
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Response, status
 from pydantic import BaseModel, Field
 
 from app.core.preprocessing import MissingValueStrategy
@@ -18,134 +17,22 @@ from app.core.schema import (
     PathDiagramNode,
 )
 from app.agent.citation_tracker import get_tracker, parse_citations, strip_citation_markers
-from app.agent.error_analysis import Suggestion, analyze_error, should_retry
 from app.core.sdk import core
+from app.services.analysis_workflow import (
+    AnalyzeWithRetryRequest,
+    AnalyzeWithRetryResponse,
+    run_analysis_with_retry,
+)
 
 
 router = APIRouter(prefix="/api/v1", tags=["analysis"])
 
 
-class AnalyzeWithRetryRequest(BaseModel):
-    method: Literal["pls_sem", "cb_sem", "descriptive"] = Field(
-        ..., description="Analysis method (pls_sem, cb_sem, descriptive)"
-    )
-    model_syntax: str = Field(..., description="Lavaan-style model specification")
-    data_file_path: str = Field(..., description="Path to the data file")
-    options: dict = Field(default_factory=dict, description="Engine options")
-    max_retries: int = Field(default=2, ge=1, le=5, description="Maximum retry attempts")
-
-
-class AnalyzeWithRetryStep(BaseModel):
-    attempt: int = Field(..., description="Attempt number (1-based)")
-    result: AnalysisResult = Field(..., description="Engine result for this attempt")
-    suggestion: Optional[Suggestion] = Field(default=None, description="Error suggestion (only on failure)")
-
-
-class AnalyzeWithRetryResponse(BaseModel):
-    success: bool = Field(..., description="Whether the final attempt succeeded")
-    total_attempts: int = Field(..., description="Total attempts made")
-    steps: List[AnalyzeWithRetryStep] = Field(..., description="All attempts with results and suggestions")
-    final_result: AnalysisResult = Field(..., description="Result from the final attempt")
-    final_suggestion: Optional[Suggestion] = Field(default=None, description="Suggestion if all attempts failed")
-
-
 @router.post("/analyze/with-retry", response_model=AnalyzeWithRetryResponse)
-async def analyze_with_retry(body: AnalyzeWithRetryRequest):
-    """Execute analysis with automatic self-correction loop.
-
-    Runs the analysis engine. If the result is an error, analyses the
-    error, generates a remediation suggestion, and retries with a
-    corrected model (up to ``max_retries`` times).
-    """
-    from app.core.schema import AnalysisRequest
-
-    steps: List[AnalyzeWithRetryStep] = []
-    current_syntax = body.model_syntax
-    retry_count = 0
-    last_result: Optional[AnalysisResult] = None
-    last_suggestion: Optional[Suggestion] = None
-
-    while retry_count <= body.max_retries:
-        req = AnalysisRequest(
-            method=body.method,
-            model_syntax=current_syntax,
-            data_file_path=body.data_file_path,
-            options=body.options,
-        )
-        result = core.run_analysis(req)
-        last_result = result
-
-        if result.status == "success":
-            steps.append(AnalyzeWithRetryStep(
-                attempt=retry_count + 1,
-                result=result,
-            ))
-            return AnalyzeWithRetryResponse(
-                success=True,
-                total_attempts=retry_count + 1,
-                steps=steps,
-                final_result=result,
-            )
-
-        suggestion = analyze_error(
-            error_message=result.error_message or "",
-            model_syntax=current_syntax,
-            retry_count=retry_count,
-        )
-        last_suggestion = suggestion
-
-        steps.append(AnalyzeWithRetryStep(
-            attempt=retry_count + 1,
-            result=result,
-            suggestion=suggestion,
-        ))
-
-        if not should_retry(
-            result_status=result.status,
-            error_message=result.error_message,
-            retry_count=retry_count,
-            max_retries=body.max_retries,
-        ):
-            break
-
-        current_syntax = _apply_suggestion(current_syntax, suggestion)
-        retry_count += 1
-
-    return AnalyzeWithRetryResponse(
-        success=False,
-        total_attempts=retry_count + 1,
-        steps=steps,
-        final_result=last_result,
-        final_suggestion=last_suggestion,
-    )
-
-
-def _apply_suggestion(syntax: str, suggestion: Suggestion) -> str:
-    """Apply a suggestion to the model syntax to produce a corrected version.
-
-    For covariance suggestions, appends a ``~~`` line. For Heywood/
-    simplification suggestions, appends a comment so the LLM can adjust.
-    """
-    change = suggestion.suggested_syntax_change
-    if "Add covariance" in change:
-        cov_match = re.search(
-            r"Add covariance between (\w+) and (\w+)", change
-        )
-        if cov_match:
-            v1, v2 = cov_match.group(1), cov_match.group(2)
-            if v1 not in syntax and v2 not in syntax:
-                return syntax
-            return syntax.strip() + f"\n{v1} ~~ {v2}"
-    if "Remove constant variable" in change:
-        rm_match = re.search(r"Remove constant variable (\w+)", change)
-        if rm_match:
-            var = rm_match.group(1)
-            lines = [
-                l for l in syntax.split("\n")
-                if var not in l
-            ]
-            return "\n".join(lines)
-    return syntax
+async def analyze_with_retry(body: AnalyzeWithRetryRequest, response: Response):
+    """Legacy synchronous endpoint. Prefer ``POST /api/v1/jobs/analyze-with-retry``."""
+    response.headers["X-Bernorix-Legacy-Endpoint"] = "/api/v1/jobs/analyze-with-retry"
+    return run_analysis_with_retry(body)
 
 
 class SyntaxValidationRequest(BaseModel):
@@ -261,13 +148,9 @@ async def export_syntax(body: ExportSyntaxRequest):
 
 
 @router.post("/analyze", response_model=AnalysisResult)
-async def analyze(request: AnalysisRequest):
-    """Execute a statistical analysis.
-
-    Accepts an AnalysisRequest with the method, model syntax, and
-    data file path. Dispatches to the appropriate engine via
-    ``AnalyxCore.run_analysis()`` and returns the structured result.
-    """
+async def analyze(request: AnalysisRequest, response: Response):
+    """Legacy synchronous endpoint. Prefer ``POST /api/v1/jobs/analyze``."""
+    response.headers["X-Bernorix-Legacy-Endpoint"] = "/api/v1/jobs/analyze"
     return core.run_analysis(request)
 
 
