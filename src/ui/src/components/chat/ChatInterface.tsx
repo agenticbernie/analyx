@@ -2,18 +2,24 @@
 
 import { useState, useRef, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Send, Sparkles } from "lucide-react";
+import { Loader2, Send, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { JobStatusCard } from "@/components/jobs/JobStatusCard";
 import { useStore, type AnalysisResult as StoreAnalysisResult, type ChatMessage } from "@/store";
 import {
-  type AnalyzeWithRetryResponse,
-  isTerminalJobStatus,
   useCreateAnalyzeWithRetryJob,
   useJob,
   useJobEvents,
   useJobResult,
 } from "@/hooks/useApi";
+import {
+  ACTIVE_JOBS_EVENT,
+  getActiveJobs,
+  isAnalysisResultPayload,
+  isAnalyzeWithRetryPayload,
+  isTerminalJobStatus,
+  saveActiveJob,
+} from "@/lib/jobs";
 import { SuggestionCard } from "./SuggestionCard";
 import { IntegrityBadge } from "@/components/integrity/IntegrityBadge";
 import { ModelSelector } from "./ModelSelector";
@@ -194,6 +200,7 @@ function parseInline(text: string): React.ReactNode {
 export function ChatInterface() {
   const [input, setInput] = useState("");
   const [analysisJobId, setAnalysisJobId] = useState<string | null>(null);
+  const [recentJobs, setRecentJobs] = useState(() => getActiveJobs());
   const messages = useStore((s) => s.chatMessages);
   const addChatMessage = useStore((s) => s.addChatMessage);
   const integrityMode = useStore((s) => s.uiState.integrityMode);
@@ -207,21 +214,30 @@ export function ChatInterface() {
   const analysisEvents = useJobEvents(analysisJobId, analysisJob.data?.status);
   const analysisResult = useJobResult(analysisJobId, analysisJob.data?.status);
   const latestEvent = analysisEvents.data?.[analysisEvents.data.length - 1];
+  const activeAnalysisJobs = recentJobs.filter((job) =>
+    ["analyze", "analyze_with_retry"].includes(job.job_type) && !isTerminalJobStatus(job.status)
+  );
 
   useEffect(() => {
-    const savedJobId = window.localStorage.getItem("analyx-active-job-id");
-    if (savedJobId) {
-      setAnalysisJobId(savedJobId);
-    }
+    const syncJobs = () => {
+      const jobs = getActiveJobs();
+      setRecentJobs(jobs);
+      const preferred = jobs.find((job) =>
+        ["analyze", "analyze_with_retry"].includes(job.job_type)
+      );
+      if (preferred?.job_id) {
+        setAnalysisJobId(preferred.job_id);
+      }
+    };
+    syncJobs();
+
+    window.addEventListener("storage", syncJobs);
+    window.addEventListener(ACTIVE_JOBS_EVENT, syncJobs);
+    return () => {
+      window.removeEventListener("storage", syncJobs);
+      window.removeEventListener(ACTIVE_JOBS_EVENT, syncJobs);
+    };
   }, []);
-
-  useEffect(() => {
-    if (analysisJobId) {
-      window.localStorage.setItem("analyx-active-job-id", analysisJobId);
-      return;
-    }
-    window.localStorage.removeItem("analyx-active-job-id");
-  }, [analysisJobId]);
 
   useEffect(() => {
     listRef.current?.scrollTo({
@@ -229,6 +245,31 @@ export function ChatInterface() {
       behavior: "smooth",
     });
   }, [messages, latestEvent?.id]);
+
+  useEffect(() => {
+    if (!analysisJob.data) return;
+    saveActiveJob({
+      job_id: analysisJob.data.job_id,
+      job_type: analysisJob.data.job_type,
+      status: analysisJob.data.status,
+      mode: analysisJob.data.mode,
+      estimated_time_range: analysisJob.data.estimated_time_range,
+      progress_percent: analysisJob.data.progress_percent,
+      created_at: analysisJob.data.created_at,
+      updated_at: analysisJob.data.updated_at,
+      started_at: analysisJob.data.started_at,
+      completed_at: analysisJob.data.completed_at,
+      error_message: analysisJob.data.error_message,
+      latest_event: latestEvent
+        ? {
+            stage: latestEvent.stage,
+            message: latestEvent.message,
+            progress_percent: latestEvent.progress_percent,
+            timestamp: latestEvent.timestamp,
+          }
+        : undefined,
+    });
+  }, [analysisJob.data, latestEvent]);
 
   useEffect(() => {
     const status = analysisJob.data?.status;
@@ -245,8 +286,8 @@ export function ChatInterface() {
     const payload = analysisResult.data.result;
 
     if (status === "completed" || status === "completed_with_warnings") {
-      if (payload && typeof payload === "object" && "final_result" in payload) {
-        const retryResult = payload as AnalyzeWithRetryResponse;
+      if (isAnalyzeWithRetryPayload(payload)) {
+        const retryResult = payload;
         setAnalysisResults(retryResult.final_result as StoreAnalysisResult);
         setUIState({ activeView: "results" });
 
@@ -272,7 +313,7 @@ export function ChatInterface() {
         return;
       }
 
-      if (payload && typeof payload === "object" && "status" in payload) {
+      if (isAnalysisResultPayload(payload)) {
         setAnalysisResults(payload as StoreAnalysisResult);
         setUIState({ activeView: "results" });
         addChatMessage({
@@ -292,9 +333,13 @@ export function ChatInterface() {
       id: crypto.randomUUID(),
       role: "assistant",
       text:
-        analysisJob.data?.error_message ||
-        latestEvent?.message ||
-        "Background analysis did not complete successfully.",
+        status === "failed_recoverable"
+          ? `Analyx could not complete this step, but the job can be retried or adjusted. ${
+              analysisJob.data?.error_message || latestEvent?.message || ""
+            }`.trim()
+          : analysisJob.data?.error_message ||
+            latestEvent?.message ||
+            "Background analysis did not complete successfully.",
       timestamp: Date.now(),
     });
   }, [
@@ -320,10 +365,18 @@ export function ChatInterface() {
         {
           onSuccess: (job) => {
             setAnalysisJobId(job.job_id);
+            saveActiveJob({
+              job_id: job.job_id,
+              job_type: "analyze_with_retry",
+              status: job.status,
+              mode: job.mode,
+              estimated_time_range: job.estimated_time_range,
+              local_created_at: Date.now(),
+            });
             addChatMessage({
               id: crypto.randomUUID(),
               role: "assistant",
-              text: "Analyx has started this analysis in the background. You can leave and return later.",
+              text: `Analyx has started this analysis in the background. You can leave this page and return later. Estimated time: ${job.estimated_time_range ?? "about a minute"}.`,
               timestamp: Date.now(),
             });
           },
@@ -400,7 +453,8 @@ export function ChatInterface() {
           <div className="px-1">
             <JobStatusCard
               job={analysisJob.data}
-              latestEvent={latestEvent}
+              events={analysisEvents.data ?? []}
+              pollingError={analysisJob.isError || analysisEvents.isError}
               onViewResult={() => {
                 setUIState({ activeView: "results" });
                 analysisResult.refetch();
@@ -412,6 +466,16 @@ export function ChatInterface() {
 
       <div className="border-t border-zinc-200 p-3 pt-2 dark:border-zinc-800">
         <ModelSelector />
+
+        {activeAnalysisJobs.length > 0 && (
+          <div className="mb-3 flex items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <span>
+              Background task running: {activeAnalysisJobs.length} active research
+              {activeAnalysisJobs.length > 1 ? " jobs" : " job"}.
+            </span>
+          </div>
+        )}
 
         {messages.length <= 1 && (
           <div className="mb-3 flex flex-wrap gap-1.5">

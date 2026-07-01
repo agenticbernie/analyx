@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useStore } from "@/store";
 import { AnalysisSkeleton } from "@/components/chat/AnalysisSkeleton";
 import { ChatInterface } from "@/components/chat/ChatInterface";
+import { BackgroundTasksSection } from "@/components/jobs/BackgroundTasksSection";
 
 export function RightPanel() {
   const analysisResults = useStore((s) => s.analysisResults);
@@ -35,6 +36,8 @@ export function RightPanel() {
           Chat
         </Button>
       </div>
+
+      <BackgroundTasksSection />
 
       {uiState.activeView === "results" && (
         <div className="flex-1 overflow-y-auto p-4">

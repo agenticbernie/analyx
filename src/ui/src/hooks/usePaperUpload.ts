@@ -9,8 +9,14 @@ import {
   type Job,
   type JobEvent,
   type JobResultResponse,
-  isTerminalJobStatus,
+  useCreateExtractDiagramJob,
+  useCreatePaperUploadJob,
 } from "@/hooks/useApi";
+import {
+  isDiagramPayload,
+  isTerminalJobStatus,
+  saveActiveJob,
+} from "@/lib/jobs";
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
 
@@ -71,6 +77,8 @@ export function usePaperUpload(): UsePaperUploadReturn {
   const setPathDiagram = useStore((s) => s.setPathDiagram);
   const setUIState = useStore((s) => s.setUIState);
   const t0 = useRef(0);
+  const createPaperUploadJob = useCreatePaperUploadJob();
+  const createExtractDiagramJob = useCreateExtractDiagramJob();
 
   const pollJobUntilTerminal = useCallback(
     async (jobId: string, onUpdate: (job: Job, latestEvent?: JobEvent) => void) => {
@@ -79,10 +87,32 @@ export function usePaperUpload(): UsePaperUploadReturn {
           api.get(`/api/v1/jobs/${jobId}`),
           api.get(`/api/v1/jobs/${jobId}/events`),
         ]);
+        const typedJob = job as Job;
         const latestEvent = (events as JobEvent[]).at(-1);
-        onUpdate(job as Job, latestEvent);
-        if (isTerminalJobStatus((job as Job).status)) {
-          return job as Job;
+        saveActiveJob({
+          job_id: typedJob.job_id,
+          job_type: typedJob.job_type,
+          status: typedJob.status,
+          mode: typedJob.mode,
+          estimated_time_range: typedJob.estimated_time_range,
+          progress_percent: typedJob.progress_percent,
+          created_at: typedJob.created_at,
+          updated_at: typedJob.updated_at,
+          started_at: typedJob.started_at,
+          completed_at: typedJob.completed_at,
+          error_message: typedJob.error_message,
+          latest_event: latestEvent
+            ? {
+                stage: latestEvent.stage,
+                message: latestEvent.message,
+                progress_percent: latestEvent.progress_percent,
+                timestamp: latestEvent.timestamp,
+              }
+            : undefined,
+        });
+        onUpdate(typedJob, latestEvent);
+        if (isTerminalJobStatus(typedJob.status)) {
+          return typedJob;
         }
         await sleep(1500);
       }
@@ -133,9 +163,21 @@ export function usePaperUpload(): UsePaperUploadReturn {
       form.append("file", file);
 
       try {
-        const { data } = await api.post("/api/v1/jobs/papers/upload", form, {
-          timeout: uploadTimeout,
-          headers: { "X-Upload-Timeout": String(uploadTimeout) },
+        const data = await createPaperUploadJob.mutateAsync({
+          formData: form,
+          timeoutMs: uploadTimeout,
+        }, {
+          onSuccess: (job) => {
+            saveActiveJob({
+              job_id: job.job_id,
+              job_type: "paper_ingestion",
+              status: job.status,
+              mode: job.mode,
+              estimated_time_range: job.estimated_time_range,
+              paper_id: job.paper_id,
+              local_created_at: Date.now(),
+            });
+          },
         });
 
         setProgress({
@@ -198,15 +240,24 @@ export function usePaperUpload(): UsePaperUploadReturn {
           estimatedMs: uploadTimeout,
           elapsedMs: Date.now() - t0.current,
           percent: 20,
-          label: "Extracting the paper diagram in the background...",
+          label: "Paper is indexed. Starting diagram extraction...",
         });
 
-        const { data: extractAccepted } = await api.post("/api/v1/jobs/extract-diagram", {
+        const extractAccepted = await createExtractDiagramJob.mutateAsync({
           paper_ids: [paper.id],
+        });
+        saveActiveJob({
+          job_id: extractAccepted.job_id,
+          job_type: "extract_diagram",
+          status: extractAccepted.status,
+          mode: extractAccepted.mode,
+          estimated_time_range: extractAccepted.estimated_time_range,
+          paper_id: paper.id,
+          local_created_at: Date.now(),
         });
 
         const extractJob = await pollJobUntilTerminal(
-          extractAccepted.job_id as string,
+          extractAccepted.job_id,
           (job, latestEvent) => {
             setProgress({
               estimatedMs: uploadTimeout,
@@ -221,20 +272,20 @@ export function usePaperUpload(): UsePaperUploadReturn {
           const { data: extractResultResponse } = await api.get(
             `/api/v1/jobs/${extractAccepted.job_id}/result`
           );
-          const diagram = (extractResultResponse as JobResultResponse).result as {
-            nodes?: { id: string; label: string; type: "INDEPENDENT" | "MEDIATOR" | "DEPENDENT" | "CONTROL" }[];
-            edges?: { source_id: string; target_id: string; hypothesis_label: string }[];
-            warning?: string;
-          } | null;
+          const diagram = (extractResultResponse as JobResultResponse).result;
 
-          if (diagram?.warning) {
+          if (isDiagramPayload(diagram) && diagram.warning) {
             addToast({ message: diagram.warning, type: "info" });
           }
 
-          if (diagram?.nodes?.length || diagram?.edges?.length) {
+          if (isDiagramPayload(diagram) && (diagram.nodes?.length || diagram.edges?.length)) {
             setPathDiagram({
               nodes: diagram.nodes ?? [],
               edges: diagram.edges ?? [],
+            });
+            addToast({
+              message: "I extracted a draft path diagram from your papers. Please review variables and hypotheses before running analysis.",
+              type: "success",
             });
             addToast({
               message: `Extracted ${diagram.nodes?.length ?? 0} variables from paper.`,
@@ -281,7 +332,15 @@ export function usePaperUpload(): UsePaperUploadReturn {
         setIsUploading(false);
       }
     },
-    [addPaper, addToast, pollJobUntilTerminal, setPathDiagram, setUIState]
+    [
+      addPaper,
+      addToast,
+      createExtractDiagramJob,
+      createPaperUploadJob,
+      pollJobUntilTerminal,
+      setPathDiagram,
+      setUIState,
+    ]
   );
 
   return { upload, isUploading, error, progress };

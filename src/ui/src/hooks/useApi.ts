@@ -66,27 +66,31 @@ export interface AnalyzeWithRetryResponse {
 export type JobStatus =
   | "queued"
   | "running"
+  | "partial_result_available"
   | "completed"
   | "completed_with_warnings"
   | "failed_recoverable"
   | "failed"
   | "cancelled";
 
-export interface Job {
+export interface JobInfo {
   job_id: string;
   job_type: string;
   status: JobStatus;
   progress_percent: number;
   mode: string;
   estimated_time_range?: string | null;
-  request_payload: Record<string, unknown>;
-  result_summary?: unknown;
-  result_artifact_key?: string | null;
-  error_message?: string | null;
   created_at: string;
   updated_at: string;
   started_at?: string | null;
   completed_at?: string | null;
+  error_message?: string | null;
+}
+
+export interface Job extends JobInfo {
+  request_payload?: Record<string, unknown>;
+  result_summary?: unknown;
+  result_artifact_key?: string | null;
 }
 
 export interface JobEvent {
@@ -104,6 +108,10 @@ export interface JobAcceptedResponse {
   mode: string;
   estimated_time_range?: string | null;
   status_url: string;
+}
+
+export interface JobUploadAcceptedResponse extends JobAcceptedResponse {
+  paper_id: string;
 }
 
 export interface JobResultResponse {
@@ -217,6 +225,18 @@ export function useCreateExtractDiagramJob() {
   });
 }
 
+export function useCreatePaperUploadJob() {
+  return useMutation({
+    mutationFn: (payload: { formData: FormData; timeoutMs?: number }) =>
+      api
+        .post("/api/v1/jobs/papers/upload", payload.formData, {
+          headers: { "Content-Type": "multipart/form-data" },
+          timeout: payload.timeoutMs,
+        })
+        .then((r) => r.data as JobUploadAcceptedResponse),
+  });
+}
+
 export function useCreateAnalyzeJob() {
   const setUIState = useStore((s) => s.setUIState);
 
@@ -255,7 +275,7 @@ export function useCreateAnalyzeWithRetryJob() {
   });
 }
 
-export function useJob(jobId: string | null) {
+export function useJob(jobId?: string | null) {
   return useQuery({
     queryKey: ["job", jobId],
     queryFn: () => api.get(`/api/v1/jobs/${jobId}`).then((r) => r.data as Job),
@@ -264,7 +284,7 @@ export function useJob(jobId: string | null) {
   });
 }
 
-export function useJobEvents(jobId: string | null, status?: string | null) {
+export function useJobEvents(jobId?: string | null, status?: string | null) {
   return useQuery({
     queryKey: ["job-events", jobId],
     queryFn: () =>
@@ -274,13 +294,20 @@ export function useJobEvents(jobId: string | null, status?: string | null) {
   });
 }
 
-export function useJobResult(jobId: string | null, status?: string | null) {
+export function useJobResult(jobId?: string | null, status?: string | null) {
   return useQuery({
     queryKey: ["job-result", jobId],
     queryFn: () =>
       api.get(`/api/v1/jobs/${jobId}/result`).then((r) => r.data as JobResultResponse),
     enabled: Boolean(jobId),
     refetchInterval: getJobPollInterval(status),
+  });
+}
+
+export function useCancelJob() {
+  return useMutation({
+    mutationFn: (jobId: string) =>
+      api.post(`/api/v1/jobs/${jobId}/cancel`).then((r) => r.data as { job_id: string; cancelled: boolean }),
   });
 }
 

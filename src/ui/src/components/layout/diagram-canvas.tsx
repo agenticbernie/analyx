@@ -30,7 +30,8 @@ import { useStore } from "@/store";
 import { Play, Download, LayoutGrid } from "lucide-react";
 import { nodeTypes } from "@/components/diagram/nodeTypes";
 import { getLayoutedElements } from "@/components/diagram/layout";
-import { useAnalyze } from "@/hooks/useApi";
+import { useCreateAnalyzeJob } from "@/hooks/useApi";
+import { saveActiveJob } from "@/lib/jobs";
 import { useToastStore } from "@/store/toastStore";
 
 let edgeCounter = 0;
@@ -152,7 +153,7 @@ function DiagramCanvasInner() {
     [setEdges, edges, addEdgeAction]
   );
 
-  const analyzeMutation = useAnalyze();
+  const analyzeMutation = useCreateAnalyzeJob();
   const addToast = useToastStore((s) => s.addToast);
 
   const pathDiagramNodes = useStore((s) => s.pathDiagram.nodes);
@@ -197,7 +198,7 @@ function DiagramCanvasInner() {
     }
 
     if (!store.csvFile) {
-      addToast({ message: "📊 Upload survey data (CSV/Excel) to run quantitative analysis.", type: "info" });
+      addToast({ message: "Upload survey data (CSV/Excel) to run quantitative analysis.", type: "info" });
       return;
     }
 
@@ -220,12 +221,31 @@ function DiagramCanvasInner() {
     }
 
     const storeNow = useStore.getState();
-    analyzeMutation.mutate({
-      method: "pls_sem",
-      model_syntax: syntaxParts.join("\n"),
-      data_file_path: storeNow.csvFile ?? "",
-      options: {},
-    });
+    analyzeMutation.mutate(
+      {
+        method: "pls_sem",
+        model_syntax: syntaxParts.join("\n"),
+        data_file_path: storeNow.csvFile ?? "",
+        options: {},
+      },
+      {
+        onSuccess: (job) => {
+          saveActiveJob({
+            job_id: job.job_id,
+            job_type: "analyze",
+            status: job.status,
+            mode: job.mode,
+            estimated_time_range: job.estimated_time_range,
+            local_created_at: Date.now(),
+          });
+          setUIState({ activeView: "results" });
+          addToast({
+            message: `Analyx started this analysis in the background. Estimated time: ${job.estimated_time_range ?? "about a minute"}.`,
+            type: "success",
+          });
+        },
+      }
+    );
   }, [analyzeMutation, addToast]);
 
   const handleReLayout = useCallback(() => {
@@ -260,7 +280,7 @@ function DiagramCanvasInner() {
             className={`relative${canAnalyze && !analyzeMutation.isPending && !isExtracting ? " animate-pulse-once" : ""}`}
           >
             <Play className={`mr-1 h-3.5 w-3.5${isExtracting ? " animate-pulse" : ""}`} />
-            {isExtracting ? "Extracting…" : analyzeMutation.isPending ? "Running…" : "Analyze"}
+            {isExtracting ? "Extracting…" : analyzeMutation.isPending ? "Starting…" : "Analyze"}
           </Button>
           <Button size="sm" variant="ghost">
             <Download className="h-3.5 w-3.5" />
