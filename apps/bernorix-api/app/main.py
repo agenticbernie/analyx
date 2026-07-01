@@ -17,6 +17,24 @@ from app.routers.papers import router as papers_router
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_ALLOWED_ORIGINS = [
+    "https://bernorix.onrender.com",
+    "http://localhost:3000",
+]
+
+
+def _load_allowed_origins() -> list[str]:
+    raw_origins = os.getenv("ALLOWED_ORIGINS", "")
+    if not raw_origins.strip():
+        return DEFAULT_ALLOWED_ORIGINS
+
+    parsed_origins = [
+        origin.strip()
+        for origin in raw_origins.split(",")
+        if origin.strip()
+    ]
+    return parsed_origins or DEFAULT_ALLOWED_ORIGINS
+
 app = FastAPI(
     title="Bernorix Agent API",
     version="0.1.0",
@@ -84,10 +102,7 @@ def _shutdown_job_worker():
 # origins per the CORS spec — the browser would reject credentialed requests.
 # Pinning origins also prevents any unexpected domain from making API calls
 # in the event of a DNS rebind or proxy misconfiguration.
-ALLOWED_ORIGINS = [
-    "https://bernorix.onrender.com",
-    "http://localhost:3000",
-]
+ALLOWED_ORIGINS = _load_allowed_origins()
 
 app.add_middleware(
     CORSMiddleware,
