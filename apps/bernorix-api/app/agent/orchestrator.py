@@ -1,5 +1,5 @@
 """Orchestrator that wires user input, RAG context, tools, and the
-system prompt into a payload and calls OpenRouter via LiteLLM.
+system prompt into a payload and calls provider-backed LLMs via LiteLLM.
 
 Key design decisions:
   - ``litellm.completion()`` instead of raw HTTP (handles retries,
@@ -33,6 +33,11 @@ logger = logging.getLogger("bernorix.orchestrator")
 # ── env defaults ────────────────────────────────────────────────
 
 OPENROUTER_API_KEY: Optional[str] = os.getenv("OPENROUTER_API_KEY")
+GROQ_API_KEY: Optional[str] = os.getenv("GROQ_API_KEY")
+GROQ_METHOD_ROUTER_MODEL: str = os.getenv(
+    "GROQ_METHOD_ROUTER_MODEL",
+    "llama-3.3-70b-versatile",
+)
 DEFAULT_MODEL: str = os.getenv(
     "DEFAULT_MODEL",
     "nvidia/nemotron-3-ultra-550b-a55b:free",
@@ -57,8 +62,12 @@ _OPENROUTER_HEADERS = {
     "HTTP-Referer": os.getenv("OPENROUTER_REFERER", "https://bernorix.ai"),
     "X-Title": os.getenv("OPENROUTER_APP_TITLE", "Bernorix Agent"),
 }
+_OPENROUTER_API_BASE = "https://openrouter.ai/api/v1"
+_GROQ_API_BASE = "https://api.groq.com/openai/v1"
 
-litellm.api_base = "https://openrouter.ai/api/v1"
+# Keep OpenRouter globals for backward compatibility. Provider-specific
+# requests pass explicit kwargs at call time.
+litellm.api_base = _OPENROUTER_API_BASE
 litellm.api_key = OPENROUTER_API_KEY or ""
 litellm.drop_params = True  # silently drop unsupported params per model
 
@@ -260,11 +269,67 @@ def _rate_limit_backoff_seconds(exception: Exception, attempt: int) -> float:
 
 @dataclass
 class LLMCallLog:
+    provider_used: str = "openrouter"
     model_used: str = ""
     latency_ms: float = 0.0
     token_usage: Dict[str, int] = field(default_factory=dict)
     fallback_triggered: bool = False
     error_type: Optional[str] = None
+
+
+def _litellm_model_name(provider: str, model: str) -> str:
+    provider = (provider or "openrouter").lower()
+    if provider == "groq":
+        return f"groq/{model}"
+    if provider == "openrouter":
+        return f"openrouter/{model}"
+    return model
+
+
+def _resolve_model(provider: str, model: Optional[str]) -> str:
+    if model:
+        return model
+    if (provider or "openrouter").lower() == "groq":
+        return GROQ_METHOD_ROUTER_MODEL
+    return DEFAULT_MODEL
+
+
+def _provider_request_kwargs(provider: str) -> Dict[str, Any]:
+    provider = (provider or "openrouter").lower()
+    if provider == "groq":
+        return {
+            "api_base": _GROQ_API_BASE,
+            "api_key": GROQ_API_KEY or "",
+        }
+    if provider == "openrouter":
+        return {
+            "api_base": _OPENROUTER_API_BASE,
+            "api_key": OPENROUTER_API_KEY or "",
+            "extra_headers": _OPENROUTER_HEADERS,
+        }
+    return {}
+
+
+def _is_provider_transient_error(exception: Exception) -> bool:
+    msg = str(exception).lower()
+    if _is_429_error(exception) or _is_timeout(exception):
+        return True
+    return any(
+        marker in msg
+        for marker in (
+            "500",
+            "502",
+            "503",
+            "504",
+            "internal server error",
+            "bad gateway",
+            "service unavailable",
+            "provider error",
+            "invalid response",
+            "malformed",
+            "json decode",
+        )
+    )
 
 
 def call_llm(
@@ -275,6 +340,9 @@ def call_llm(
     timeout_seconds: Optional[int] = None,
     max_attempts: Optional[int] = None,
     background: bool = False,
+    provider: Optional[str] = None,
+    fallback_provider: Optional[str] = None,
+    fallback_model: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], LLMCallLog]:
     """Call the LLM via LiteLLM with automatic fallback on failure.
 
@@ -283,18 +351,29 @@ def call_llm(
         model: Model ID override.  If None, uses ``DEFAULT_MODEL``.
         tools: Function-calling tool definitions.
         routing: Strategy configuration (retry, fallback depth, etc.).
+        provider: Primary LiteLLM provider name (for example ``groq`` or
+            ``openrouter``). Defaults to ``openrouter``.
+        fallback_provider: Optional provider to try once after a transient
+            failure on the primary provider.
+        fallback_model: Optional model ID for the explicit fallback.
 
     Returns:
         A tuple of ``(response_dict, log_entry)`` where ``response_dict``
         is the raw ``litellm.completion()`` result, and ``log_entry``
         contains the metadata for monitoring.
     """
-    _model = model or DEFAULT_MODEL
+    current_provider = (provider or "openrouter").lower()
+    _model = _resolve_model(current_provider, model)
     log = LLMCallLog()
+    log.provider_used = current_provider
 
     # Check cache first.
-    cached = _cache_get(messages, _model)
+    cache_model = _litellm_model_name(current_provider, _model)
+    cached = _cache_get(messages, cache_model)
+    if cached is None and cache_model != _model:
+        cached = _cache_get(messages, _model)
     if cached is not None:
+        log.provider_used = current_provider
         log.model_used = _model
         return cached, log
 
@@ -317,21 +396,29 @@ def call_llm(
     use_rate_limit_sleep = background or (
         timeout_seconds is None and max_attempts is None
     )
+    explicit_fallback_provider = (
+        (fallback_provider or "openrouter").lower()
+        if fallback_model
+        else None
+    )
+    explicit_fallback_consumed = False
+    max_total_attempts = resolved_max_attempts + (1 if explicit_fallback_provider else 0)
 
-    while total_attempts < resolved_max_attempts:
+    while total_attempts < max_total_attempts:
         total_attempts += 1
         tried.append(current_model)
         log.model_used = current_model
+        log.provider_used = current_provider
 
         t0 = time.perf_counter()
         try:
             kwargs: Dict[str, Any] = {
-                "model": f"openrouter/{current_model}",
+                "model": _litellm_model_name(current_provider, current_model),
                 "messages": messages,
                 "timeout": resolved_timeout,
-                "extra_headers": _OPENROUTER_HEADERS,
                 "temperature": 0.1,
             }
+            kwargs.update(_provider_request_kwargs(current_provider))
             if tools:
                 kwargs["tools"] = tools
 
@@ -349,10 +436,13 @@ def call_llm(
                 }
 
             # Cache and return on success.
-            _cache_set(messages, current_model, response)
+            _cache_set(messages, kwargs["model"], response)
             logger.info(
-                "LLM call succeeded model=%s latency=%.1fms tokens=%s",
+                "LLM call succeeded provider=%s model=%s timeout=%ss max_attempts=%d latency=%.1fms tokens=%s",
+                current_provider,
                 current_model,
+                resolved_timeout,
+                resolved_max_attempts,
                 latency,
                 log.token_usage,
             )
@@ -364,37 +454,52 @@ def call_llm(
             if _is_429_error(exc):
                 log.error_type = "429_rate_limit"
                 logger.warning(
-                    "429 on %s (attempt %d/%d, %.1fms)",
+                    "429 on provider=%s model=%s (attempt %d/%d, %.1fms)",
+                    current_provider,
                     current_model,
                     total_attempts,
-                    resolved_max_attempts,
+                    max_total_attempts,
                     latency,
                 )
             elif _is_timeout(exc):
                 log.error_type = "timeout"
                 logger.warning(
-                    "Timeout on %s (attempt %d/%d, %.1fms)",
+                    "Timeout on provider=%s model=%s (attempt %d/%d, %.1fms)",
+                    current_provider,
                     current_model,
                     total_attempts,
-                    resolved_max_attempts,
+                    max_total_attempts,
                     latency,
                 )
             else:
                 log.error_type = type(exc).__name__
                 logger.error(
-                    "LLM error on %s: %s (attempt %d/%d)",
+                    "LLM error on provider=%s model=%s: %s (attempt %d/%d)",
+                    current_provider,
                     current_model,
                     exc,
                     total_attempts,
-                    resolved_max_attempts,
+                    max_total_attempts,
                 )
 
-            # Try next fallback model.
-            next_model = (
-                ""
-                if _is_429_error(exc) and not routing.retry_on_429
-                else next_fallback(current_model, tried, routing)
-            )
+            next_provider = current_provider
+            next_model = ""
+            if (
+                explicit_fallback_provider
+                and not explicit_fallback_consumed
+                and _is_provider_transient_error(exc)
+            ):
+                next_provider = explicit_fallback_provider
+                next_model = fallback_model or ""
+                explicit_fallback_consumed = True
+            elif current_provider != "openrouter":
+                next_model = ""
+            else:
+                next_model = (
+                    ""
+                    if _is_429_error(exc) and not routing.retry_on_429
+                    else next_fallback(current_model, tried, routing)
+                )
             if not next_model:
                 logger.error(
                     "All fallbacks exhausted after %d attempts",
@@ -431,13 +536,20 @@ def call_llm(
                 )
                 if backoff_seconds > 0:
                     logger.info(
-                        "Waiting %.1fs before fallback to %s after 429",
+                        "Waiting %.1fs before fallback to provider=%s model=%s after 429",
                         backoff_seconds,
+                        next_provider,
                         next_model,
                     )
                     time.sleep(backoff_seconds)
+            current_provider = next_provider
             current_model = next_model
-            logger.info("Falling back to %s (tried: %s)", next_model, tried)
+            logger.info(
+                "Falling back to provider=%s model=%s (tried: %s)",
+                current_provider,
+                current_model,
+                tried,
+            )
 
     # Shouldn't reach here, but be safe.
     return (

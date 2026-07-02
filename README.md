@@ -105,7 +105,17 @@ JOB_POLL_INTERVAL_SECONDS=1
 LLM_BACKGROUND_TIMEOUT_SECONDS=240
 LLM_INTERACTIVE_TIMEOUT_SECONDS=60
 MAX_EXTRACT_CONTEXT_CHARS=120000
+GROQ_API_KEY=
+LLM_PRIMARY_PROVIDER=groq
+GROQ_EXTRACT_MODEL=openai/gpt-oss-120b
+GROQ_METHOD_ROUTER_MODEL=llama-3.3-70b-versatile
+OPENROUTER_EXTRACT_FALLBACK_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free
+EXTRACT_DIAGRAM_CONTEXT_CHARS=40000
+EXTRACT_DIAGRAM_LLM_TIMEOUT_SECONDS=90
+EXTRACT_DIAGRAM_MAX_ATTEMPTS=1
 ```
+
+When `LLM_PRIMARY_PROVIDER=groq` and `GROQ_API_KEY` is set, extract-diagram jobs use Groq first and fall back once to OpenRouter if Groq times out, rate-limits, or returns an unusable provider response.
 
 Apply the D1 migration before enabling the job endpoints:
 

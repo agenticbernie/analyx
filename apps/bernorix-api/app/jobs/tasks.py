@@ -20,13 +20,71 @@ from app.services.r2_client import get_job_artifact, put_job_artifact
 
 logger = logging.getLogger(__name__)
 
-MAX_EXTRACT_CONTEXT_CHARS = int(os.getenv("MAX_EXTRACT_CONTEXT_CHARS", "120000"))
-LLM_BACKGROUND_TIMEOUT_SECONDS = int(os.getenv("LLM_BACKGROUND_TIMEOUT_SECONDS", "240"))
+EXTRACT_DIAGRAM_CONTEXT_CHARS = int(
+    os.getenv("EXTRACT_DIAGRAM_CONTEXT_CHARS", "40000")
+)
+EXTRACT_DIAGRAM_LLM_TIMEOUT_SECONDS = int(
+    os.getenv("EXTRACT_DIAGRAM_LLM_TIMEOUT_SECONDS", "90")
+)
+EXTRACT_DIAGRAM_MAX_ATTEMPTS = int(
+    os.getenv("EXTRACT_DIAGRAM_MAX_ATTEMPTS", "1")
+)
+LLM_PRIMARY_PROVIDER = os.getenv("LLM_PRIMARY_PROVIDER", "openrouter").lower()
+GROQ_EXTRACT_MODEL = os.getenv("GROQ_EXTRACT_MODEL", "openai/gpt-oss-120b")
+OPENROUTER_EXTRACT_FALLBACK_MODEL = os.getenv(
+    "OPENROUTER_EXTRACT_FALLBACK_MODEL",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+)
 INLINE_RESULT_MAX_BYTES = 16_000
 
 
 class RecoverableJobError(RuntimeError):
     """Raised for failures that should be surfaced as failed_recoverable."""
+
+
+def _extract_diagram_prefers_groq() -> bool:
+    return LLM_PRIMARY_PROVIDER == "groq" and bool(os.getenv("GROQ_API_KEY"))
+
+
+def _is_recoverable_extract_error(error: str) -> bool:
+    lowered = error.lower()
+    return any(
+        marker in lowered
+        for marker in (
+            "429",
+            "rate limit",
+            "timeout",
+            "timed out",
+            "provider failed",
+            "unexpected response structure",
+            "no valid json",
+            "diagram validation failed",
+            "malformed",
+        )
+    )
+
+
+def _should_try_openrouter_fallback(error: str) -> bool:
+    lowered = error.lower()
+    return any(
+        marker in lowered
+        for marker in (
+            "provider failed",
+            "unexpected response structure",
+            "no valid json",
+            "diagram validation failed",
+            "malformed",
+            "timeout",
+            "rate limit",
+            "429",
+        )
+    )
+
+
+def _llm_log_value(llm_log: Any, field: str, default: Any) -> Any:
+    if llm_log is None:
+        return default
+    return getattr(llm_log, field, default)
 
 
 def update_job_progress(
@@ -79,7 +137,10 @@ def complete_job(
 def run_extract_diagram_job(job: Job, store: JobStore) -> None:
     paper_ids = list(job.request_payload.get("paper_ids") or [])
     update_job_progress(store, job.job_id, "retrieving_context", "Retrieving indexed paper context.", 10)
-    context, _, truncated = retrieve_paper_context(paper_ids, max_chars=MAX_EXTRACT_CONTEXT_CHARS)
+    context, _, truncated = retrieve_paper_context(
+        paper_ids,
+        max_chars=EXTRACT_DIAGRAM_CONTEXT_CHARS,
+    )
     if not context:
         complete_job(
             store,
@@ -108,20 +169,90 @@ def run_extract_diagram_job(job: Job, store: JobStore) -> None:
         {"role": "user", "content": prompt},
     ]
 
-    update_job_progress(store, job.job_id, "calling_llm", "Calling the LLM provider.", 65)
-    response, _ = call_llm(
+    use_groq = _extract_diagram_prefers_groq()
+    update_job_progress(
+        store,
+        job.job_id,
+        "calling_llm",
+        (
+            "Calling Groq for fast diagram extraction."
+            if use_groq
+            else "Calling OpenRouter for diagram extraction."
+        ),
+        65,
+    )
+    response, llm_log = call_llm(
         messages,
+        model=GROQ_EXTRACT_MODEL if use_groq else OPENROUTER_EXTRACT_FALLBACK_MODEL,
+        provider="groq" if use_groq else "openrouter",
+        fallback_provider="openrouter" if use_groq else None,
+        fallback_model=OPENROUTER_EXTRACT_FALLBACK_MODEL if use_groq else None,
         tools=[EXTRACT_PATH_DIAGRAM],
         background=True,
-        timeout_seconds=LLM_BACKGROUND_TIMEOUT_SECONDS,
+        timeout_seconds=EXTRACT_DIAGRAM_LLM_TIMEOUT_SECONDS,
+        max_attempts=EXTRACT_DIAGRAM_MAX_ATTEMPTS,
     )
+    logger.info(
+        "Extract diagram LLM finished provider=%s model=%s timeout=%ss max_attempts=%d latency_ms=%.1f fallback=%s",
+        _llm_log_value(llm_log, "provider_used", "unknown"),
+        _llm_log_value(llm_log, "model_used", "unknown"),
+        EXTRACT_DIAGRAM_LLM_TIMEOUT_SECONDS,
+        EXTRACT_DIAGRAM_MAX_ATTEMPTS,
+        _llm_log_value(llm_log, "latency_ms", 0.0),
+        _llm_log_value(llm_log, "fallback_triggered", False),
+    )
+    if use_groq and _llm_log_value(llm_log, "fallback_triggered", False):
+        store.append_event(
+            job.job_id,
+            "calling_llm",
+            "Groq did not return a usable result. Trying OpenRouter fallback.",
+            75,
+        )
 
     update_job_progress(store, job.job_id, "validating_diagram", "Validating extracted diagram.", 90)
     diagram, error = extract_diagram_from_response(response)
 
+    if (
+        error
+        and use_groq
+        and not _llm_log_value(llm_log, "fallback_triggered", False)
+        and _should_try_openrouter_fallback(error)
+    ):
+        store.append_event(
+            job.job_id,
+            "calling_llm",
+            "Groq did not return a usable result. Trying OpenRouter fallback.",
+            75,
+        )
+        response, llm_log = call_llm(
+            messages,
+            model=OPENROUTER_EXTRACT_FALLBACK_MODEL,
+            provider="openrouter",
+            tools=[EXTRACT_PATH_DIAGRAM],
+            background=True,
+            timeout_seconds=EXTRACT_DIAGRAM_LLM_TIMEOUT_SECONDS,
+            max_attempts=1,
+        )
+        logger.info(
+            "Extract diagram fallback finished provider=%s model=%s timeout=%ss max_attempts=%d latency_ms=%.1f fallback=%s",
+            _llm_log_value(llm_log, "provider_used", "unknown"),
+            _llm_log_value(llm_log, "model_used", "unknown"),
+            EXTRACT_DIAGRAM_LLM_TIMEOUT_SECONDS,
+            1,
+            _llm_log_value(llm_log, "latency_ms", 0.0),
+            _llm_log_value(llm_log, "fallback_triggered", False),
+        )
+        update_job_progress(store, job.job_id, "validating_diagram", "Validating extracted diagram.", 90)
+        diagram, error = extract_diagram_from_response(response)
+
     if error:
-        lowered = error.lower()
-        if "429" in lowered or "rate limit" in lowered or "timeout" in lowered:
+        if _is_recoverable_extract_error(error):
+            store.append_event(
+                job.job_id,
+                "calling_llm",
+                "LLM providers failed or timed out. This job can be retried.",
+                90,
+            )
             raise RecoverableJobError(error)
 
         warning = "AI extraction failed. Add variables manually or retry with the job endpoint."

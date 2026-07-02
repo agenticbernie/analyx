@@ -4,6 +4,7 @@ import time
 import httpx
 import pytest
 
+from app.jobs import tasks as job_tasks
 from app.jobs import reset_job_store, set_job_store
 from app.jobs.runner import run_worker_once
 from app.jobs.store import InMemoryJobStore
@@ -164,6 +165,145 @@ def test_failed_llm_call_becomes_failed_recoverable(job_store, monkeypatch):
     assert stored is not None
     assert stored.status == "failed_recoverable"
     assert "429" in (stored.error_message or "")
+
+
+def test_run_extract_diagram_job_uses_groq_when_configured(job_store, monkeypatch):
+    calls = []
+
+    monkeypatch.setattr(
+        "app.jobs.tasks.retrieve_paper_context",
+        lambda _paper_ids, max_chars=None: ("research context", 1, False),
+    )
+    monkeypatch.setattr(job_tasks, "LLM_PRIMARY_PROVIDER", "groq")
+    monkeypatch.setattr(job_tasks, "GROQ_EXTRACT_MODEL", "openai/gpt-oss-120b")
+    monkeypatch.setattr(
+        job_tasks,
+        "OPENROUTER_EXTRACT_FALLBACK_MODEL",
+        "nvidia/nemotron-3-ultra-550b-a55b:free",
+    )
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
+
+    def fake_call_llm(*args, **kwargs):
+        calls.append(kwargs)
+        return (
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"nodes":[{"id":"x","label":"X","type":"INDEPENDENT"}],"edges":[]}',
+                            "role": "assistant",
+                        }
+                    }
+                ]
+            },
+            type(
+                "Log",
+                (),
+                {
+                    "provider_used": kwargs["provider"],
+                    "model_used": kwargs["model"],
+                    "latency_ms": 12.0,
+                    "fallback_triggered": False,
+                    "error_type": None,
+                },
+            )(),
+        )
+
+    monkeypatch.setattr("app.jobs.tasks.call_llm", fake_call_llm)
+
+    job = job_store.create_job("extract_diagram", {"paper_ids": ["paper1"]})
+
+    assert run_worker_once(job_store) is True
+    assert calls
+    assert calls[0]["provider"] == "groq"
+    assert calls[0]["model"] == "openai/gpt-oss-120b"
+    assert calls[0]["fallback_provider"] == "openrouter"
+    assert calls[0]["fallback_model"] == "nvidia/nemotron-3-ultra-550b-a55b:free"
+    assert calls[0]["max_attempts"] == 1
+
+
+def test_groq_failure_falls_back_to_openrouter_once(job_store, monkeypatch):
+    calls = []
+
+    monkeypatch.setattr(
+        "app.jobs.tasks.retrieve_paper_context",
+        lambda _paper_ids, max_chars=None: ("research context", 1, False),
+    )
+    monkeypatch.setattr(job_tasks, "LLM_PRIMARY_PROVIDER", "groq")
+    monkeypatch.setattr(job_tasks, "GROQ_EXTRACT_MODEL", "openai/gpt-oss-120b")
+    monkeypatch.setattr(
+        job_tasks,
+        "OPENROUTER_EXTRACT_FALLBACK_MODEL",
+        "nvidia/nemotron-3-ultra-550b-a55b:free",
+    )
+    monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
+
+    def fake_call_llm(*args, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return (
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "not valid diagram json",
+                                "role": "assistant",
+                            }
+                        }
+                    ]
+                },
+                type(
+                    "Log",
+                    (),
+                    {
+                        "provider_used": "groq",
+                        "model_used": "openai/gpt-oss-120b",
+                        "latency_ms": 14.0,
+                        "fallback_triggered": False,
+                        "error_type": None,
+                    },
+                )(),
+            )
+        return (
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"nodes":[{"id":"x","label":"X","type":"INDEPENDENT"}],"edges":[]}',
+                            "role": "assistant",
+                        }
+                    }
+                ]
+            },
+            type(
+                "Log",
+                (),
+                {
+                    "provider_used": "openrouter",
+                    "model_used": "nvidia/nemotron-3-ultra-550b-a55b:free",
+                    "latency_ms": 21.0,
+                    "fallback_triggered": False,
+                    "error_type": None,
+                },
+            )(),
+        )
+
+    monkeypatch.setattr("app.jobs.tasks.call_llm", fake_call_llm)
+
+    job = job_store.create_job("extract_diagram", {"paper_ids": ["paper1"]})
+
+    assert run_worker_once(job_store) is True
+    assert len(calls) == 2
+    assert calls[0]["provider"] == "groq"
+    assert calls[1]["provider"] == "openrouter"
+    assert calls[1]["max_attempts"] == 1
+    stored = job_store.get_job(job.job_id)
+    assert stored is not None
+    assert stored.status == "completed"
+
+
+def test_extract_diagram_max_attempts_defaults_to_one():
+    assert job_tasks.EXTRACT_DIAGRAM_MAX_ATTEMPTS == 1
 
 
 def test_existing_sync_endpoints_still_import_and_route_correctly(job_store):

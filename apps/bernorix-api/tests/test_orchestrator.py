@@ -15,6 +15,7 @@ from app.agent.orchestrator import (
     _cache_set,
     _extract_json,
     _is_429_error,
+    _litellm_model_name,
     _is_timeout,
     _retry_after_seconds,
     _response_cache,
@@ -208,6 +209,16 @@ def _clear_cache():
 
 class TestCallLlm:
 
+    def test_litellm_model_name_supports_groq(self):
+        assert _litellm_model_name("groq", "openai/gpt-oss-120b") == "groq/openai/gpt-oss-120b"
+        assert (
+            _litellm_model_name(
+                "openrouter",
+                "nvidia/nemotron-3-ultra-550b-a55b:free",
+            )
+            == "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
+        )
+
     def test_successful_call(self):
         fake = FakeResponse("Hello from LLM")
         with patch("app.agent.orchestrator.litellm.completion", return_value=fake):
@@ -231,6 +242,18 @@ class TestCallLlm:
             )
 
         assert log.model_used == "qwen/qwen3-coder:free"
+
+    def test_groq_provider_uses_groq_model_prefix(self):
+        fake = FakeResponse("ok")
+        with patch("app.agent.orchestrator.litellm.completion", return_value=fake) as mock_completion:
+            call_llm(
+                messages=[{"role": "user", "content": "hi"}],
+                model="openai/gpt-oss-120b",
+                provider="groq",
+            )
+
+        _, kwargs = mock_completion.call_args
+        assert kwargs["model"] == "groq/openai/gpt-oss-120b"
 
     def test_429_triggers_fallback(self):
         fake_ok = FakeResponse("fallback worked")
@@ -273,6 +296,33 @@ class TestCallLlm:
         assert parsed["error"] is True
         assert log.fallback_triggered
         assert log.error_type == "429_rate_limit"
+
+    def test_explicit_groq_fallback_uses_openrouter_once(self):
+        attempted_models = []
+
+        def side_effect(*args, **kwargs):
+            attempted_models.append(kwargs["model"])
+            if kwargs["model"] == "groq/openai/gpt-oss-120b":
+                raise Exception("HTTP 429 Too Many Requests")
+            return FakeResponse("fallback worked")
+
+        with patch("app.agent.orchestrator.litellm.completion", side_effect=side_effect):
+            with patch("app.agent.orchestrator.time.sleep"):
+                response, log = call_llm(
+                    messages=[{"role": "user", "content": "hi"}],
+                    model="openai/gpt-oss-120b",
+                    provider="groq",
+                    fallback_provider="openrouter",
+                    fallback_model="nvidia/nemotron-3-ultra-550b-a55b:free",
+                    max_attempts=1,
+                )
+
+        assert response["choices"][0]["message"]["content"] == "fallback worked"
+        assert attempted_models == [
+            "groq/openai/gpt-oss-120b",
+            "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+        ]
+        assert log.fallback_triggered
 
     def test_default_fallback_chain_reaches_openrouter_free(self):
         attempted_models = []
