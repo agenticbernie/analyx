@@ -12,6 +12,7 @@ export interface AnalysisRequestPayload {
   model_syntax: string;
   data_file_path: string;
   options?: Record<string, unknown>;
+  model_option?: string;
 }
 
 export interface SyntaxValidationPayload {
@@ -132,6 +133,31 @@ export interface DatasetUploadResponse {
   created_at: string;
 }
 
+export interface ModelOptionResponse {
+  value: string;
+  label: string;
+  recommended_for: string[];
+  is_default: boolean;
+}
+
+export interface UnifiedUploadResponsePaper {
+  file_type: "paper";
+  paper_id: string;
+  job_id: string;
+  filename: string;
+  status: "queued";
+  estimated_time_range?: string | null;
+}
+
+export interface UnifiedUploadResponseDataset extends DatasetUploadResponse {
+  file_type: "dataset";
+  status: "ready";
+}
+
+export type UnifiedUploadResponse =
+  | UnifiedUploadResponsePaper
+  | UnifiedUploadResponseDataset;
+
 export function isTerminalJobStatus(status?: string | null): boolean {
   return Boolean(
     status &&
@@ -228,7 +254,7 @@ export function useAnalyzeWithRetry() {
 
 export function useCreateExtractDiagramJob() {
   return useMutation({
-    mutationFn: (payload: { paper_ids: string[] }) =>
+    mutationFn: (payload: { paper_ids: string[]; model_option?: string }) =>
       api
         .post("/api/v1/jobs/extract-diagram", payload)
         .then((r) => r.data as JobAcceptedResponse),
@@ -294,6 +320,7 @@ export function useCreateAnalyzeWithRetryJob() {
       data_file_path: string;
       options?: Record<string, unknown>;
       max_retries?: number;
+      model_option?: string;
     }) =>
       api
         .post("/api/v1/jobs/analyze-with-retry", payload)
@@ -304,6 +331,37 @@ export function useCreateAnalyzeWithRetryJob() {
     onSettled: () => {
       setUIState({ isAnalyzing: false });
     },
+  });
+}
+
+export function useUploadResearchFile() {
+  return useMutation({
+    mutationFn: (payload: {
+      formData: FormData;
+      timeoutMs?: number;
+      onUploadProgress?: (percent: number) => void;
+    }) =>
+      api
+        .post("/api/v1/files/upload", payload.formData, {
+          headers: { "Content-Type": "multipart/form-data" },
+          timeout: payload.timeoutMs ?? 60000,
+          onUploadProgress: (event: AxiosProgressEvent) => {
+            const total = event.total ?? 0;
+            if (total > 0 && payload.onUploadProgress) {
+              payload.onUploadProgress(Math.round((event.loaded / total) * 100));
+            }
+          },
+        })
+        .then((r) => r.data as UnifiedUploadResponse),
+  });
+}
+
+export function useModelOptions() {
+  return useQuery({
+    queryKey: ["model-options"],
+    queryFn: () =>
+      api.get("/api/v1/models/options").then((r) => r.data as ModelOptionResponse[]),
+    staleTime: 5 * 60 * 1000,
   });
 }
 

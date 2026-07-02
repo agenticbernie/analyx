@@ -729,3 +729,16 @@ class Orchestrator:
 
 # Module-level singleton for convenience.
 orchestrator = Orchestrator()
+
+# Compatibility re-exports for the new provider-neutral gateway.
+from app.llm.gateway import (  # noqa: E402
+    LLMCallLog,
+    _cache_get,
+    _cache_key,
+    _cache_set,
+    _is_429_error,
+    _is_timeout,
+    _response_cache,
+    _retry_after_seconds,
+    call_llm,
+)

@@ -67,6 +67,11 @@ class ExtractDiagramRequest(BaseModel):
     paper_ids: List[str] = Field(
         ..., description="List of uploaded paper IDs to extract a diagram from."
     )
+    mode: str = Field(default="fast", description="Diagram extraction mode")
+    model_option: str = Field(
+        default="openai-recommended",
+        description="Selected LLM model option for extraction",
+    )
 
 
 def _retrieve_paper_context(paper_ids: List[str]):

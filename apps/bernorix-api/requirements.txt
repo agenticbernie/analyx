@@ -9,6 +9,7 @@ openpyxl==3.1.5
 xlrd==2.0.1
 statsmodels==0.14.4
 litellm==1.59.8
+openai==1.40.6
 httpx>=0.23.0,<0.28.0
 PyMuPDF==1.25.2
 chromadb==0.6.3

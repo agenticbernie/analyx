@@ -6,6 +6,7 @@ import { Loader2, Send, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { JobStatusCard } from "@/components/jobs/JobStatusCard";
 import { useStore, type AnalysisResult as StoreAnalysisResult, type ChatMessage } from "@/store";
+import { useModelStore } from "@/store/modelStore";
 import {
   useCreateAnalyzeWithRetryJob,
   useJob,
@@ -206,6 +207,7 @@ export function ChatInterface() {
   const integrityMode = useStore((s) => s.uiState.integrityMode);
   const csvFile = useStore((s) => s.csvFile);
   const uploadedDataset = useStore((s) => s.uploadedDataset);
+  const selectedModelOption = useModelStore((s) => s.selectedModelOption);
   const setAnalysisResults = useStore((s) => s.setAnalysisResults);
   const setUIState = useStore((s) => s.setUIState);
   const listRef = useRef<HTMLDivElement>(null);
@@ -376,6 +378,7 @@ export function ChatInterface() {
             storage_backend: uploadedDataset.storage_backend,
           },
           max_retries: 2,
+          model_option: selectedModelOption,
         },
         {
           onSuccess: (job) => {
@@ -398,7 +401,7 @@ export function ChatInterface() {
         }
       );
     },
-    [addChatMessage, analyzeWithRetryJob, csvFile, uploadedDataset]
+    [addChatMessage, analyzeWithRetryJob, csvFile, uploadedDataset, selectedModelOption]
   );
 
   const handleApplySuggestion = useCallback(

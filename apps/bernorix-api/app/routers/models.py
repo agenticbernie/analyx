@@ -9,6 +9,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Query
 
 from app.agent.models import MODEL_REGISTRY as RAW_REGISTRY, TASK_PRIMARY_MAP
+from app.llm.registry import list_model_options
 
 router = APIRouter(prefix="/api/v1", tags=["models"])
 
@@ -81,3 +82,8 @@ async def recommend_model(task_type: str = Query("chat")) -> dict:
     if result is None:
         result = MODEL_DISPLAY[0]
     return result
+
+
+@router.get("/models/options")
+async def list_model_options_endpoint() -> List[dict]:
+    return list_model_options()

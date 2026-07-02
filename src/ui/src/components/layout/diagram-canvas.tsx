@@ -27,6 +27,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import { Button } from "@/components/ui/button";
 import { useStore } from "@/store";
+import { useModelStore } from "@/store/modelStore";
 import { Play, Download, LayoutGrid } from "lucide-react";
 import { nodeTypes } from "@/components/diagram/nodeTypes";
 import { getLayoutedElements } from "@/components/diagram/layout";
@@ -161,6 +162,7 @@ function DiagramCanvasInner() {
   const isExtracting = useStore((s) => s.uiState.isExtracting);
   const csvFile = useStore((s) => s.csvFile);
   const uploadedDataset = useStore((s) => s.uploadedDataset);
+  const selectedModelOption = useModelStore((s) => s.selectedModelOption);
   const canAnalyze = pathDiagramNodes.length > 0 && pathDiagramEdges.length > 0;
   const hasDepVar = pathDiagramNodes.some((n) => n.type === "DEPENDENT");
 
@@ -233,6 +235,7 @@ function DiagramCanvasInner() {
           dataset_id: dataset.dataset_id,
           storage_backend: dataset.storage_backend,
         },
+        model_option: selectedModelOption,
       },
       {
         onSuccess: (job) => {
@@ -252,7 +255,7 @@ function DiagramCanvasInner() {
         },
       }
     );
-  }, [analyzeMutation, addToast]);
+  }, [analyzeMutation, addToast, selectedModelOption]);
 
   const handleReLayout = useCallback(() => {
     const { nodes: relayoutedNodes } = getLayoutedElements(

@@ -78,3 +78,18 @@ class TestRecommendModel:
         r = request("GET", "/api/v1/models/recommend")
         assert r.status_code == 200
         assert r.json()["id"] == "meta-llama/llama-3.3-70b-instruct:free"
+
+
+class TestModelOptionsEndpoint:
+
+    def test_options_returns_openai_and_kimi(self):
+        r = request("GET", "/api/v1/models/options")
+        assert r.status_code == 200
+        values = [item["value"] for item in r.json()]
+        assert values == ["openai-recommended", "kimi-k2.6"]
+
+    def test_default_is_openai(self):
+        r = request("GET", "/api/v1/models/options")
+        default_options = [item for item in r.json() if item["is_default"]]
+        assert len(default_options) == 1
+        assert default_options[0]["value"] == "openai-recommended"

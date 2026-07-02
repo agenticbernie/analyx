@@ -105,17 +105,17 @@ JOB_POLL_INTERVAL_SECONDS=1
 LLM_BACKGROUND_TIMEOUT_SECONDS=240
 LLM_INTERACTIVE_TIMEOUT_SECONDS=60
 MAX_EXTRACT_CONTEXT_CHARS=120000
-GROQ_API_KEY=
-LLM_PRIMARY_PROVIDER=groq
-GROQ_EXTRACT_MODEL=openai/gpt-oss-120b
-GROQ_METHOD_ROUTER_MODEL=llama-3.3-70b-versatile
-OPENROUTER_EXTRACT_FALLBACK_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free
+LLM_DEFAULT_MODEL=openai-recommended
+OPENAI_API_KEY=
+OPENAI_DEFAULT_MODEL=gpt-5.5
+MOONSHOT_API_KEY=
+KIMI_DEFAULT_MODEL=kimi-k2.6
 EXTRACT_DIAGRAM_CONTEXT_CHARS=40000
 EXTRACT_DIAGRAM_LLM_TIMEOUT_SECONDS=90
 EXTRACT_DIAGRAM_MAX_ATTEMPTS=1
 ```
 
-When `LLM_PRIMARY_PROVIDER=groq` and `GROQ_API_KEY` is set, extract-diagram jobs use Groq first and fall back once to OpenRouter if Groq times out, rate-limits, or returns an unusable provider response.
+OpenAI is the default model path. Kimi K2.6 is available as a long-context option through the model selector. Existing background jobs and D1/R2 storage remain unchanged.
 
 Apply the D1 migration before enabling the job endpoints:
 
@@ -138,7 +138,14 @@ Local/dev note:
 
 ### Dataset Uploads
 
-Use `POST /api/v1/datasets/upload` for tabular analysis inputs. Supported formats:
+Use `POST /api/v1/files/upload` for the unified upload flow.
+
+- `PDF` files create paper-ingestion jobs
+- `CSV`, `XLS`, and `XLSX` files create dataset records for analysis
+
+The legacy endpoints `POST /api/v1/papers/upload` and `POST /api/v1/datasets/upload` remain available for compatibility.
+
+Supported dataset formats:
 
 - `CSV`
 - `XLS`
@@ -179,7 +186,7 @@ python -m pytest tests/e2e/ -v
 
 ```bash
 docker build -t bernorix-api -f apps/bernorix-api/Dockerfile .
-docker run -p 8000:8000 -e OPENROUTER_API_KEY=sk-or-... bernorix-api
+docker run -p 8000:8000 -e OPENAI_API_KEY=sk-... bernorix-api
 curl http://localhost:8000/api/v1/health
 ```
 
@@ -204,7 +211,8 @@ The Dockerfile uses `python:3.12-slim` and layers dependencies before code to ca
 
 | Key | Value |
 |---|---|
-| `OPENROUTER_API_KEY` | `sk-or-v1-...` |
+| `OPENAI_API_KEY` | `sk-...` |
+| `MOONSHOT_API_KEY` | `sk-...` |
 
 5. Click **Deploy**.
 
