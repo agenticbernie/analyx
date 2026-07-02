@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import axios from "axios";
+import axios, { type AxiosProgressEvent } from "axios";
 import { useStore } from "@/store";
 
 export const api = axios.create({
@@ -122,6 +122,16 @@ export interface JobResultResponse {
   artifact_key?: string | null;
 }
 
+export interface DatasetUploadResponse {
+  dataset_id: string;
+  filename: string;
+  file_size_bytes: number;
+  storage_backend: "r2" | "local";
+  data_file_path: string;
+  content_type: string;
+  created_at: string;
+}
+
 export function isTerminalJobStatus(status?: string | null): boolean {
   return Boolean(
     status &&
@@ -234,6 +244,28 @@ export function useCreatePaperUploadJob() {
           timeout: payload.timeoutMs,
         })
         .then((r) => r.data as JobUploadAcceptedResponse),
+  });
+}
+
+export function useUploadDataset() {
+  return useMutation({
+    mutationFn: (payload: {
+      formData: FormData;
+      timeoutMs?: number;
+      onUploadProgress?: (percent: number) => void;
+    }) =>
+      api
+        .post("/api/v1/datasets/upload", payload.formData, {
+          headers: { "Content-Type": "multipart/form-data" },
+          timeout: payload.timeoutMs ?? 60000,
+          onUploadProgress: (event: AxiosProgressEvent) => {
+            const total = event.total ?? 0;
+            if (total > 0 && payload.onUploadProgress) {
+              payload.onUploadProgress(Math.round((event.loaded / total) * 100));
+            }
+          },
+        })
+        .then((r) => r.data as DatasetUploadResponse),
   });
 }
 

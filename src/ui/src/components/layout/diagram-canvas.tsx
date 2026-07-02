@@ -160,6 +160,7 @@ function DiagramCanvasInner() {
   const pathDiagramEdges = useStore((s) => s.pathDiagram.edges);
   const isExtracting = useStore((s) => s.uiState.isExtracting);
   const csvFile = useStore((s) => s.csvFile);
+  const uploadedDataset = useStore((s) => s.uploadedDataset);
   const canAnalyze = pathDiagramNodes.length > 0 && pathDiagramEdges.length > 0;
   const hasDepVar = pathDiagramNodes.some((n) => n.type === "DEPENDENT");
 
@@ -185,6 +186,7 @@ function DiagramCanvasInner() {
     isPending: analyzeMutation.isPending,
     isExtracting,
     csvFile: !!csvFile,
+    uploadedDataset: uploadedDataset?.filename,
     canAnalyze,
   });
 
@@ -197,10 +199,11 @@ function DiagramCanvasInner() {
       return;
     }
 
-    if (!store.csvFile) {
-      addToast({ message: "Upload survey data (CSV/Excel) to run quantitative analysis.", type: "info" });
+    if (!store.csvFile || !store.uploadedDataset) {
+      addToast({ message: "Upload a dataset (CSV/XLS/XLSX) to run quantitative analysis.", type: "info" });
       return;
     }
+    const dataset = store.uploadedDataset;
 
     const depVar = nodes.find((n) => n.type === "DEPENDENT");
     if (!depVar) return;
@@ -226,7 +229,10 @@ function DiagramCanvasInner() {
         method: "pls_sem",
         model_syntax: syntaxParts.join("\n"),
         data_file_path: storeNow.csvFile ?? "",
-        options: {},
+        options: {
+          dataset_id: dataset.dataset_id,
+          storage_backend: dataset.storage_backend,
+        },
       },
       {
         onSuccess: (job) => {

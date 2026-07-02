@@ -136,6 +136,27 @@ Local/dev note:
 - Production should not silently fall back to local SQLite; use `JOB_STORE_BACKEND=sqlite` only if you explicitly choose to add that backend yourself.
 - Large job artifacts should live in R2, not D1.
 
+### Dataset Uploads
+
+Use `POST /api/v1/datasets/upload` for tabular analysis inputs. Supported formats:
+
+- `CSV`
+- `XLS`
+- `XLSX`
+
+The default upload limit is `25 MB`, configurable with:
+
+```bash
+DATASET_MAX_FILE_SIZE_MB=25
+```
+
+Storage behavior:
+
+- If R2 is configured, datasets are stored at `datasets/{dataset_id}/{original_filename}` and metadata at `datasets/{dataset_id}/metadata.json`.
+- If R2 is not configured, datasets are stored locally at `.bernorix/datasets/{dataset_id}/{original_filename}` with metadata next to the file.
+
+Retrieve dataset metadata later with `GET /api/v1/datasets/{dataset_id}`.
+
 ---
 
 ## Test Suite

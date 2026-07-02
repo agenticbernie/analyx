@@ -10,6 +10,7 @@ from app.jobs import configure_job_store
 from app.jobs.runner import JOB_WORKER_CONCURRENCY, run_worker_forever
 from app.routers.agent import router as agent_router
 from app.routers.analysis import router as analysis_router
+from app.routers.datasets import router as datasets_router
 from app.routers.health import router as health_router
 from app.routers.jobs import router as jobs_router
 from app.routers.models import router as models_router
@@ -115,6 +116,7 @@ app.add_middleware(
 
 app.include_router(agent_router, prefix="/api/v1/agent", tags=["agent"])
 app.include_router(analysis_router)
+app.include_router(datasets_router)
 app.include_router(health_router, prefix="/api/v1")
 app.include_router(jobs_router)
 app.include_router(models_router)

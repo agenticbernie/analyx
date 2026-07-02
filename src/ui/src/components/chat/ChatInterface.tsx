@@ -205,6 +205,7 @@ export function ChatInterface() {
   const addChatMessage = useStore((s) => s.addChatMessage);
   const integrityMode = useStore((s) => s.uiState.integrityMode);
   const csvFile = useStore((s) => s.csvFile);
+  const uploadedDataset = useStore((s) => s.uploadedDataset);
   const setAnalysisResults = useStore((s) => s.setAnalysisResults);
   const setUIState = useStore((s) => s.setUIState);
   const listRef = useRef<HTMLDivElement>(null);
@@ -354,12 +355,26 @@ export function ChatInterface() {
 
   const startBackgroundAnalysis = useCallback(
     (syntax: string) => {
+      if (!csvFile || !uploadedDataset) {
+        addChatMessage({
+          id: crypto.randomUUID(),
+          role: "assistant",
+          text: "Upload a dataset first. Supported formats: CSV, XLS, XLSX.",
+          timestamp: Date.now(),
+        });
+        return;
+      }
+
       terminalHandledRef.current = null;
       analyzeWithRetryJob.mutate(
         {
           method: "pls_sem",
           model_syntax: syntax,
-          data_file_path: csvFile ?? "",
+          data_file_path: csvFile,
+          options: {
+            dataset_id: uploadedDataset.dataset_id,
+            storage_backend: uploadedDataset.storage_backend,
+          },
           max_retries: 2,
         },
         {
@@ -383,7 +398,7 @@ export function ChatInterface() {
         }
       );
     },
-    [addChatMessage, analyzeWithRetryJob, csvFile]
+    [addChatMessage, analyzeWithRetryJob, csvFile, uploadedDataset]
   );
 
   const handleApplySuggestion = useCallback(

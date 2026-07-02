@@ -40,6 +40,16 @@ export interface AnalysisResult {
   execution_time_ms: number;
 }
 
+export interface UploadedDataset {
+  dataset_id: string;
+  filename: string;
+  file_size_bytes: number;
+  storage_backend: "r2" | "local";
+  data_file_path: string;
+  content_type: string;
+  created_at: string;
+}
+
 export interface UIState {
   sidebarOpen: boolean;
   rightPanelOpen: boolean;
@@ -71,6 +81,7 @@ interface AppStore {
   papers: Paper[];
   pathDiagram: PathDiagram;
   analysisResults: AnalysisResult | null;
+  uploadedDataset: UploadedDataset | null;
   uiState: UIState;
   chatMessages: ChatMessage[];
   csvFile: string | null;
@@ -87,6 +98,7 @@ interface AppStore {
   setAnalysisResults: (results: AnalysisResult | null) => void;
   setUIState: (state: Partial<UIState>) => void;
   setCsvFile: (path: string | null) => void;
+  setUploadedDataset: (dataset: UploadedDataset | null) => void;
   addChatMessage: (msg: ChatMessage) => void;
   clearChat: () => void;
   reset: () => void;
@@ -116,6 +128,7 @@ export const useStore = create<AppStore>((set) => ({
   papers: [],
   pathDiagram: DEFAULT_DIAGRAM,
   analysisResults: null,
+  uploadedDataset: null,
   uiState: DEFAULT_UI,
   chatMessages: [DEFAULT_CHAT_MESSAGE],
   csvFile: null,
@@ -187,6 +200,12 @@ export const useStore = create<AppStore>((set) => ({
 
   setCsvFile: (path) => set({ csvFile: path }),
 
+  setUploadedDataset: (dataset) =>
+    set({
+      uploadedDataset: dataset,
+      csvFile: dataset?.data_file_path ?? null,
+    }),
+
   addChatMessage: (msg) =>
     set((state) => ({
       chatMessages: [...state.chatMessages, msg],
@@ -200,6 +219,7 @@ export const useStore = create<AppStore>((set) => ({
       papers: [],
       pathDiagram: DEFAULT_DIAGRAM,
       analysisResults: null,
+      uploadedDataset: null,
       uiState: DEFAULT_UI,
       chatMessages: [DEFAULT_CHAT_MESSAGE],
       csvFile: null,

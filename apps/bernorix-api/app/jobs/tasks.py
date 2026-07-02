@@ -10,6 +10,7 @@ from app.core.schema import AnalysisRequest
 from app.core.sdk import core
 from app.jobs.schemas import Job
 from app.jobs.store import JobStore
+from app.services.dataset_storage import resolve_dataset_to_local_path
 from app.services.analysis_workflow import (
     AnalyzeWithRetryRequest,
     run_analysis_with_retry,
@@ -96,6 +97,20 @@ def update_job_progress(
 ) -> None:
     store.append_event(job_id, stage, message, progress_percent)
     store.update_job_status(job_id, "running", progress_percent=progress_percent)
+
+
+def _resolve_analysis_request_dataset(request: AnalysisRequest | AnalyzeWithRetryRequest) -> tuple[AnalysisRequest | AnalyzeWithRetryRequest, str | None]:
+    options = request.options if isinstance(request.options, dict) else {}
+    storage_backend = options.get("storage_backend")
+    if storage_backend not in {"local", "r2"}:
+        return request, None
+
+    local_path, should_cleanup = resolve_dataset_to_local_path(
+        str(storage_backend),
+        request.data_file_path,
+    )
+    resolved_request = request.model_copy(update={"data_file_path": local_path})
+    return resolved_request, local_path if should_cleanup else None
 
 
 def complete_job(
@@ -274,26 +289,36 @@ def run_extract_diagram_job(job: Job, store: JobStore) -> None:
 def run_analyze_job(job: Job, store: JobStore) -> None:
     update_job_progress(store, job.job_id, "loading_data", "Loading analysis input data.", 15)
     request = AnalysisRequest.model_validate(job.request_payload)
-    update_job_progress(store, job.job_id, "running_analysis", "Running statistical analysis.", 60)
-    result = core.run_analysis(request)
-    update_job_progress(store, job.job_id, "validating_result", "Validating analysis result.", 90)
-    complete_job(store, job, result.model_dump(mode="json"), artifact_name="result.json")
+    resolved_request, cleanup_path = _resolve_analysis_request_dataset(request)
+    try:
+        update_job_progress(store, job.job_id, "running_analysis", "Running statistical analysis.", 60)
+        result = core.run_analysis(resolved_request)
+        update_job_progress(store, job.job_id, "validating_result", "Validating analysis result.", 90)
+        complete_job(store, job, result.model_dump(mode="json"), artifact_name="result.json")
+    finally:
+        if cleanup_path and os.path.exists(cleanup_path):
+            os.unlink(cleanup_path)
 
 
 def run_analyze_with_retry_job(job: Job, store: JobStore) -> None:
     update_job_progress(store, job.job_id, "loading_data", "Loading analysis input data.", 10)
     request = AnalyzeWithRetryRequest.model_validate(job.request_payload)
-    update_job_progress(store, job.job_id, "running_analysis", "Running analysis with retry loop.", 55)
-    result = run_analysis_with_retry(request)
-    update_job_progress(store, job.job_id, "validating_result", "Validating retry result.", 90)
-    status = "completed" if result.success else "completed_with_warnings"
-    complete_job(
-        store,
-        job,
-        result.model_dump(mode="json"),
-        status=status,
-        message="Analysis retry workflow completed.",
-    )
+    resolved_request, cleanup_path = _resolve_analysis_request_dataset(request)
+    try:
+        update_job_progress(store, job.job_id, "running_analysis", "Running analysis with retry loop.", 55)
+        result = run_analysis_with_retry(resolved_request)
+        update_job_progress(store, job.job_id, "validating_result", "Validating retry result.", 90)
+        status = "completed" if result.success else "completed_with_warnings"
+        complete_job(
+            store,
+            job,
+            result.model_dump(mode="json"),
+            status=status,
+            message="Analysis retry workflow completed.",
+        )
+    finally:
+        if cleanup_path and os.path.exists(cleanup_path):
+            os.unlink(cleanup_path)
 
 
 def run_paper_ingestion_job(job: Job, store: JobStore) -> None:

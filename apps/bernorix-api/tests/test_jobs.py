@@ -1,4 +1,5 @@
 import asyncio
+import os
 import time
 
 import httpx
@@ -304,6 +305,90 @@ def test_groq_failure_falls_back_to_openrouter_once(job_store, monkeypatch):
 
 def test_extract_diagram_max_attempts_defaults_to_one():
     assert job_tasks.EXTRACT_DIAGRAM_MAX_ATTEMPTS == 1
+
+
+def test_analysis_job_resolves_local_dataset_path(job_store, monkeypatch, tmp_path):
+    dataset_path = tmp_path / "sample.csv"
+    dataset_path.write_text("x,y\n1,2\n", encoding="utf-8")
+    captured = {}
+
+    from app.core.schema import AnalysisResult
+
+    def fake_run_analysis(request):
+        captured["path"] = request.data_file_path
+        captured["exists"] = dataset_path.exists()
+        return AnalysisResult(
+            status="success",
+            coefficients={"x->y": 0.5},
+            p_values={"x->y": 0.01},
+            fit_indices={},
+            error_message=None,
+            execution_time_ms=5,
+        )
+
+    monkeypatch.setattr("app.jobs.tasks.core.run_analysis", fake_run_analysis)
+
+    job = job_store.create_job(
+        "analyze",
+        {
+            "method": "descriptive",
+            "model_syntax": "Y ~ X",
+            "data_file_path": str(dataset_path),
+            "options": {
+                "dataset_id": "dataset1",
+                "storage_backend": "local",
+            },
+        },
+    )
+
+    assert run_worker_once(job_store) is True
+    assert captured["path"] == str(dataset_path)
+    assert captured["exists"] is True
+
+
+def test_analysis_job_resolves_r2_dataset_path(job_store, monkeypatch, tmp_path):
+    captured = {}
+
+    from app.core.schema import AnalysisResult
+
+    monkeypatch.setattr(
+        "app.jobs.tasks.resolve_dataset_to_local_path",
+        lambda storage_backend, data_file_path: (str(tmp_path / "downloaded.xlsx"), True),
+    )
+    (tmp_path / "downloaded.xlsx").write_bytes(b"fake excel bytes")
+
+    def fake_run_analysis(request):
+        captured["path"] = request.data_file_path
+        captured["exists_during_run"] = os.path.exists(request.data_file_path)
+        return AnalysisResult(
+            status="success",
+            coefficients={"x->y": 0.5},
+            p_values={"x->y": 0.01},
+            fit_indices={},
+            error_message=None,
+            execution_time_ms=5,
+        )
+
+    monkeypatch.setattr("app.jobs.tasks.core.run_analysis", fake_run_analysis)
+
+    job = job_store.create_job(
+        "analyze",
+        {
+            "method": "descriptive",
+            "model_syntax": "Y ~ X",
+            "data_file_path": "datasets/dataset1/sample.xlsx",
+            "options": {
+                "dataset_id": "dataset1",
+                "storage_backend": "r2",
+            },
+        },
+    )
+
+    resolved_path = str(tmp_path / "downloaded.xlsx")
+    assert run_worker_once(job_store) is True
+    assert captured["path"] == resolved_path
+    assert captured["exists_during_run"] is True
+    assert os.path.exists(resolved_path) is False
 
 
 def test_existing_sync_endpoints_still_import_and_route_correctly(job_store):
