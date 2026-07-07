@@ -307,32 +307,6 @@ def test_analysis_job_resolves_r2_dataset_path(job_store, monkeypatch, tmp_path)
 
 
 def test_existing_sync_endpoints_still_import_and_route_correctly(job_store):
-    analyze = request(
-        "POST",
-        "/api/v1/analyze",
-        json={
-            "method": "efa",
-            "model_syntax": "F =~ x + y",
-            "data_file_path": "/tmp/missing.csv",
-        },
-    )
-    assert analyze.status_code == 422
-
-    analyze_retry = request(
-        "POST",
-        "/api/v1/analyze/with-retry",
-        json={
-            "method": "pls_sem",
-            "model_syntax": "Y ~ X",
-            "data_file_path": "/tmp/missing.csv",
-            "max_retries": 1,
-        },
-    )
-    assert analyze_retry.status_code == 200
-
-    extract = request("POST", "/api/v1/agent/extract-diagram", json={"paper_ids": []})
-    assert extract.status_code == 200
-
     jobs = request(
         "POST",
         "/api/v1/jobs/analyze",

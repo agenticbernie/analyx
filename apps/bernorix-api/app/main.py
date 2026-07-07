@@ -1,6 +1,7 @@
 import logging
 import os
 import threading
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,14 +9,12 @@ from fastapi.routing import APIRoute
 
 from app.jobs import configure_job_store
 from app.jobs.runner import JOB_WORKER_CONCURRENCY, run_worker_forever
-from app.routers.agent import router as agent_router
 from app.routers.analysis import router as analysis_router
 from app.routers.datasets import router as datasets_router
 from app.routers.health import router as health_router
 from app.routers.files import router as files_router
 from app.routers.jobs import router as jobs_router
 from app.routers.models import router as models_router
-from app.routers.papers import router as papers_router
 
 logger = logging.getLogger(__name__)
 
@@ -37,17 +36,10 @@ def _load_allowed_origins() -> list[str]:
     ]
     return parsed_origins or DEFAULT_ALLOWED_ORIGINS
 
-app = FastAPI(
-    title="Bernorix Agent API",
-    version="0.1.0",
-    description="AI-native statistical analysis engine. "
-    "All math is executed natively via numpy/scipy — never by an LLM.",
-)
 
-
-@app.on_event("startup")
-def _log_registered_routes():
-    """Emit every registered route + method at startup for debugging."""
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup
     for r in app.routes:
         if isinstance(r, APIRoute):
             logger.info(
@@ -57,9 +49,6 @@ def _log_registered_routes():
                 r.endpoint.__name__,
             )
 
-
-@app.on_event("startup")
-def _init_job_backend():
     store = configure_job_store()
     app.state.job_store = store
 
@@ -74,8 +63,8 @@ def _init_job_backend():
         run_in_process_worker,
     )
 
+    stop_event = threading.Event()
     if run_in_process_worker:
-        stop_event = threading.Event()
         worker_thread = threading.Thread(
             target=run_worker_forever,
             kwargs={"store": store, "stop_event": stop_event},
@@ -86,15 +75,23 @@ def _init_job_backend():
         app.state.job_worker_stop_event = stop_event
         app.state.job_worker_thread = worker_thread
 
+    yield
 
-@app.on_event("shutdown")
-def _shutdown_job_worker():
-    stop_event = getattr(app.state, "job_worker_stop_event", None)
-    worker_thread = getattr(app.state, "job_worker_thread", None)
+    # Shutdown
     if stop_event is not None:
         stop_event.set()
+    worker_thread = getattr(app.state, "job_worker_thread", None)
     if worker_thread is not None and worker_thread.is_alive():
         worker_thread.join(timeout=5)
+
+
+app = FastAPI(
+    title="Bernorix — Data Analysis Platform",
+    version="0.2.0",
+    description="Upload datasets (CSV/XLS/XLSX), preview data, run statistical analysis, and export results. "
+    "All math is executed natively via numpy/scipy — never by an LLM.",
+    lifespan=lifespan,
+)
 
 
 # CORS — allow only the known frontend origins.
@@ -115,11 +112,9 @@ app.add_middleware(
     expose_headers=["X-Processing-Timeout", "X-Actual-Timeout"],
 )
 
-app.include_router(agent_router, prefix="/api/v1/agent", tags=["agent"])
 app.include_router(analysis_router)
 app.include_router(datasets_router)
 app.include_router(files_router)
 app.include_router(health_router, prefix="/api/v1")
 app.include_router(jobs_router)
 app.include_router(models_router)
-app.include_router(papers_router)

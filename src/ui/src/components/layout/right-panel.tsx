@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence } from "framer-motion";
-import { Bot, BarChart3 } from "lucide-react";
+import { Bot, BarChart3, GitBranch } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useStore } from "@/store";
@@ -13,6 +13,7 @@ export function RightPanel() {
   const analysisResults = useStore((s) => s.analysisResults);
   const uiState = useStore((s) => s.uiState);
   const setUIState = useStore((s) => s.setUIState);
+  const uploadedDataset = useStore((s) => s.uploadedDataset);
 
   return (
     <aside className="flex w-80 flex-col border-l border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
@@ -35,6 +36,17 @@ export function RightPanel() {
           <Bot className="mr-1 h-3.5 w-3.5" />
           Chat
         </Button>
+        {uploadedDataset && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setUIState({ activeView: "diagram" })}
+            className="text-xs"
+          >
+            <GitBranch className="mr-1 h-3.5 w-3.5" />
+            Model
+          </Button>
+        )}
       </div>
 
       <BackgroundTasksSection />
@@ -48,7 +60,7 @@ export function RightPanel() {
               <Card key="results">
                 <CardHeader className="pb-2">
                   <CardTitle className="text-sm font-medium">
-                    Analysis
+                    Analysis Results
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3 text-sm">
@@ -74,17 +86,32 @@ export function RightPanel() {
                         Coefficients
                       </p>
                       {Object.entries(analysisResults.coefficients).map(
-                        ([k, v]) => (
-                          <div
-                            key={k}
-                            className="flex justify-between py-0.5 text-xs"
-                          >
-                            <span>{k}</span>
-                            <span className="font-mono font-medium">
-                              {v.toFixed(4)}
-                            </span>
-                          </div>
-                        )
+                        ([k, v]) => {
+                          const label = k
+                            .replace(/_mean$/, " (Mean)")
+                            .replace(/_std$/, " (Std Dev)")
+                            .replace(/_variance$/, " (Variance)")
+                            .replace(/_skewness$/, " (Skewness)")
+                            .replace(/_kurtosis$/, " (Kurtosis)")
+                            .replace(/_min$/, " (Min)")
+                            .replace(/_max$/, " (Max)")
+                            .replace(/_n$/, " (N)")
+                            .replace(/_p\d+$/, (m) => ` (P${m.slice(2)})`)
+                            .replace(/_vs_/, " vs ")
+                            .replace(/_r$/, " (r)")
+                            .replace(/_p$/, " (p)");
+                          return (
+                            <div
+                              key={k}
+                              className="flex justify-between py-0.5 text-xs"
+                            >
+                              <span className="truncate mr-2">{label}</span>
+                              <span className="font-mono font-medium shrink-0">
+                                {typeof v === "number" ? v.toFixed(4) : v}
+                              </span>
+                            </div>
+                          );
+                        }
                       )}
                     </div>
                   )}
@@ -92,7 +119,7 @@ export function RightPanel() {
                   {Object.keys(analysisResults.fit_indices).length > 0 && (
                     <div>
                       <p className="mb-1 text-xs font-medium text-zinc-500 uppercase tracking-wider">
-                        Fit Indices
+                        Summary
                       </p>
                       {Object.entries(analysisResults.fit_indices).map(
                         ([k, v]) => (
@@ -100,13 +127,39 @@ export function RightPanel() {
                             key={k}
                             className="flex justify-between py-0.5 text-xs"
                           >
-                            <span>{k}</span>
+                            <span>{k.replace(/_/g, " ")}</span>
                             <span className="font-mono">
-                              {typeof v === "number" ? v.toFixed(4) : v}
+                              {typeof v === "number" ? v.toFixed(0) : v}
                             </span>
                           </div>
                         )
                       )}
+                    </div>
+                  )}
+
+                  {Object.keys(analysisResults.p_values).length > 0 && (
+                    <div>
+                      <p className="mb-1 text-xs font-medium text-zinc-500 uppercase tracking-wider">
+                        Correlations
+                      </p>
+                      {Object.entries(analysisResults.p_values).map(
+                        ([k, v]) => {
+                          const label = k.replace(/_vs_/, " vs ").replace(/_p$/, "");
+                          const isSignificant = v < 0.05;
+                          return (
+                            <div
+                              key={k}
+                              className="flex justify-between py-0.5 text-xs"
+                            >
+                              <span className="truncate mr-2">{label}</span>
+                              <span className={`font-mono shrink-0 ${isSignificant ? "text-green-600" : ""}`}>
+                                p={v.toFixed(4)}{isSignificant ? "*" : ""}
+                              </span>
+                            </div>
+                          );
+                        }
+                      )}
+                      <p className="mt-1 text-[10px] text-zinc-400">* p &lt; 0.05</p>
                     </div>
                   )}
 
@@ -115,13 +168,26 @@ export function RightPanel() {
                       {analysisResults.error_message}
                     </p>
                   )}
+
+                  {analysisResults.status === "success" && (
+                    <div className="rounded-lg bg-amber-50 p-3 text-[11px] text-amber-700 dark:bg-amber-950/30 dark:text-amber-400">
+                      <p className="font-medium mb-1">Methodology note</p>
+                      <p>
+                        These results are computed using standard statistical methods
+                        (numpy/scipy). Always review assumptions (normality, sample size,
+                        measurement reliability) before drawing conclusions. This tool
+                        is designed for exploratory and reproducible analysis — not as
+                        a substitute for domain expertise.
+                      </p>
+                    </div>
+                  )}
                 </CardContent>
               </Card>
             ) : (
               <div key="empty" className="py-10 text-center text-sm text-zinc-400">
                 <p>No results yet.</p>
                 <p className="mt-1">
-                  Run an analysis from the diagram or type &quot;Analyze this model&quot; in chat.
+                  Upload a dataset to get started, then run an analysis.
                 </p>
               </div>
             )}

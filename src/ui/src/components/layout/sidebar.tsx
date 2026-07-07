@@ -2,12 +2,11 @@
 
 import type { ChangeEvent } from "react";
 import { useRef } from "react";
-import { FileText, Loader2, Trash2, Upload, Database } from "lucide-react";
+import { FileText, Loader2, Trash2, Upload, Table2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { useStore, type Paper } from "@/store";
-import { IntegrityToggle } from "@/components/integrity/IntegrityToggle";
 import { usePaperUpload } from "@/hooks/usePaperUpload";
 
 function PaperItem({ paper, onRemove }: { paper: Paper; onRemove: (id: string) => void }) {
@@ -54,25 +53,9 @@ export function Sidebar() {
         <section className="space-y-1">
           <div className="flex items-center justify-between px-3">
             <h2 className="text-sm font-semibold text-zinc-500 uppercase tracking-wider">
-              Literature
-            </h2>
-            <Database className="h-4 w-4 text-zinc-400" />
-          </div>
-          {papers.length === 0 ? (
-            <p className="px-3 py-6 text-center text-sm text-zinc-400">
-              No papers yet. Upload a research file to add one.
-            </p>
-          ) : (
-            papers.map((p) => <PaperItem key={p.id} paper={p} onRemove={removePaper} />)
-          )}
-        </section>
-
-        <section className="space-y-1">
-          <div className="flex items-center justify-between px-3">
-            <h2 className="text-sm font-semibold text-zinc-500 uppercase tracking-wider">
               Dataset
             </h2>
-            <Database className="h-4 w-4 text-zinc-400" />
+            <Table2 className="h-4 w-4 text-zinc-400" />
           </div>
           {uploadedDataset ? (
             <div className="rounded-lg border border-zinc-200 bg-white/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/40">
@@ -85,25 +68,37 @@ export function Sidebar() {
             </div>
           ) : (
             <p className="px-3 py-6 text-center text-sm text-zinc-400">
-              No dataset uploaded yet.
+              No dataset uploaded yet. Upload a CSV, XLS, or XLSX file to get started.
             </p>
           )}
         </section>
 
+        {papers.length > 0 && (
+          <section className="space-y-1">
+            <div className="flex items-center justify-between px-3">
+              <h2 className="text-sm font-semibold text-zinc-500 uppercase tracking-wider">
+                Papers (Legacy)
+              </h2>
+              <FileText className="h-4 w-4 text-zinc-400" />
+            </div>
+            {papers.map((p) => <PaperItem key={p.id} paper={p} onRemove={removePaper} />)}
+          </section>
+        )}
+
         <section className="rounded-xl border border-zinc-200 bg-white/80 p-3 dark:border-zinc-800 dark:bg-zinc-950/40">
           <div className="space-y-1">
             <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-              Upload research file
+              Upload dataset
             </h2>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              PDF, CSV, XLS, XLSX supported
+              CSV, XLS, XLSX supported
             </p>
           </div>
 
           <input
             ref={inputRef}
             type="file"
-            accept=".pdf,.csv,.xls,.xlsx,application/pdf"
+            accept=".csv,.xls,.xlsx"
             onChange={handleFileChange}
             className="hidden"
             aria-hidden="true"
@@ -120,7 +115,7 @@ export function Sidebar() {
             ) : (
               <Upload className="mr-2 h-4 w-4" />
             )}
-            Upload research file
+            Upload dataset
           </Button>
 
           {progress && (
@@ -142,8 +137,6 @@ export function Sidebar() {
       <Separator />
 
       <div className="space-y-2 p-3">
-        <IntegrityToggle />
-
         <Card className="bg-white/50 dark:bg-zinc-800/50">
           <CardHeader className="p-3 pb-1">
             <CardTitle className="text-xs font-medium text-zinc-500">
@@ -151,9 +144,7 @@ export function Sidebar() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-1 p-3 pt-1 text-xs text-zinc-600 dark:text-zinc-400">
-            <p>{papers.length} paper(s) indexed</p>
-            <p>{papers.reduce((a, p) => a + p.chunksIndexed, 0)} total chunks</p>
-            <p>{uploadedDataset ? "1 dataset ready" : "No dataset ready"}</p>
+            <p>{uploadedDataset ? "1 dataset loaded" : "No dataset loaded"}</p>
           </CardContent>
         </Card>
       </div>

@@ -11,7 +11,6 @@ from app.jobs.tasks import (
     run_analyze_job,
     run_analyze_with_retry_job,
     run_extract_diagram_job,
-    run_paper_ingestion_job,
 )
 
 logger = logging.getLogger(__name__)
@@ -25,7 +24,6 @@ def _dispatch_job(job: Job, store: JobStore) -> None:
         "extract_diagram": run_extract_diagram_job,
         "analyze": run_analyze_job,
         "analyze_with_retry": run_analyze_with_retry_job,
-        "paper_ingestion": run_paper_ingestion_job,
     }
     handler = handlers.get(job.job_type)
     if handler is None:

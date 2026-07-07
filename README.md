@@ -1,16 +1,19 @@
-# Bernorix Agent
+# Bernorix — Data Analysis Platform
 
-**The AI-Native Quantitative Researcher for Super Individuals.**
+**Upload a dataset. Preview. Run analysis. Get results.**
 
-Bernorix bridges literature review and quantitative execution. Ingest academic PDFs, visually construct path diagrams via drag-and-drop, run PLS-SEM / CB-SEM / descriptive statistics through a pure Python OOP engine, and export publication-ready APA tables and reproducible SPSS/Stata/AMOS syntax — all in under 3 clicks.
+Bernorix turns CSV/XLS/XLSX data into actionable statistics in seconds. Upload, preview column types and sample rows, run descriptive or SEM analysis, and export APA-formatted tables and reproducible syntax — all math executed natively via numpy/scipy, never by an LLM.
 
 ---
 
-## Key Differentiators
+## How It Works
 
-### Pure Python OOP Math Engine (<3 s execution)
+1. **Upload** — Drop a CSV, XLS, or XLSX file (up to 25 MB)
+2. **Preview** — See column names, inferred types, and preview rows
+3. **Run Analysis** — One-click descriptive stats or configure PLS-SEM / CB-SEM
+4. **Export** — APA tables, SPSS/Stata/AMOS syntax
 
-No R subprocesses, no external SPSS/AMOS dependencies. Three proprietary engines written from scratch using numpy vectorization and scipy optimization:
+## Core Engines
 
 | Engine | Method | 10k rows |
 | :--- | :--- | ---: |
@@ -18,28 +21,7 @@ No R subprocesses, no external SPSS/AMOS dependencies. Three proprietary engines
 | `CB_SEM_Engine` | MLE via L-BFGS-B | ~349 ms |
 | `SPSS_Descriptive_Engine` | scipy.stats descriptives | ~33 ms |
 
-LLMs never calculate math — the engine enforces **Zero Math Hallucination** (AC 1).
-
-### Abstract Logic Path Diagram (No Hairball)
-
-Unlike traditional knowledge graphs that produce tangled "hairball" visualizations, Bernorix uses **Abstract Logic JSON** (nodes + edges with semantic types, no coordinates) + **Dagre auto-layout** to generate clean, publication-ready path diagrams. Drag-and-drop, rewire edges, re-layout instantly — max 10–15 nodes per model.
-
-### Research Integrity Mode
-
-Toggle on to see exactly which claims are backed by citations and which are AI-synthesized. Every variable and hypothesis carries inline `[Citation: Paper, p. N]` markers. Unsourced text is highlighted in amber with an "AI Synthesized" badge.
-
-### Full Academic Reproducibility
-
-Export every analysis step as runnable syntax:
-
-- **SPSS** — `.sps` with REGRESSION / FACTOR / RELIABILITY blocks
-- **Stata** — `.do` with regress / factor / alpha
-- **AMOS** — `.amw` XML with latent variables, ML estimation, VB script
-- **APA 7th Edition** — Markdown tables with p-values to 3 decimals, significance asterisks, and template-based fit interpretation (CFI, RMSEA, SRMR)
-
-### Self-Correction Loop
-
-Errors (singular matrix, non-convergence, Heywood case) are caught by the engine, analyzed by a pattern-matching engine (8 error types), and retried with auto-corrected syntax — up to 2 retries with decaying confidence.
+All math is calculated by numpy/scipy — LLMs never touch a coefficient.
 
 ---
 

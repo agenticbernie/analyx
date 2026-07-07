@@ -29,18 +29,15 @@ def _xlsx_bytes() -> bytes:
     return buffer.getvalue()
 
 
-def test_upload_pdf_routes_to_paper_ingestion():
+def test_upload_pdf_now_rejected_by_main_upload():
     response = request(
         "POST",
         "/api/v1/files/upload",
         files={"file": ("paper.pdf", b"%PDF-1.4\n%%EOF\n", "application/pdf")},
     )
 
-    assert response.status_code == 200
-    body = response.json()
-    assert body["file_type"] == "paper"
-    assert body["paper_id"]
-    assert body["job_id"]
+    assert response.status_code == 400
+    assert "PDF" in response.json()["detail"]
 
 
 def test_upload_csv_routes_to_dataset_storage():

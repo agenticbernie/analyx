@@ -269,7 +269,7 @@ function DiagramCanvasInner() {
     <div className="flex flex-1 flex-col">
       <div className="flex items-center justify-between border-b border-zinc-200 bg-white px-4 py-2 dark:border-zinc-800 dark:bg-zinc-950">
         <h1 className="text-sm font-semibold text-zinc-500 uppercase tracking-wider">
-          Path Diagram
+          Model Builder
         </h1>
         <div className="flex items-center gap-2">
           <Button
@@ -289,7 +289,7 @@ function DiagramCanvasInner() {
             className={`relative${canAnalyze && !analyzeMutation.isPending && !isExtracting ? " animate-pulse-once" : ""}`}
           >
             <Play className={`mr-1 h-3.5 w-3.5${isExtracting ? " animate-pulse" : ""}`} />
-            {isExtracting ? "Extracting…" : analyzeMutation.isPending ? "Starting…" : "Analyze"}
+            {isExtracting ? "Extracting…" : analyzeMutation.isPending ? "Starting…" : "Run SEM"}
           </Button>
           <Button size="sm" variant="ghost">
             <Download className="h-3.5 w-3.5" />
@@ -310,10 +310,10 @@ function DiagramCanvasInner() {
           <div className="absolute inset-0 z-40 flex items-center justify-center pointer-events-none">
             <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-zinc-300 bg-white/60 px-6 py-8 text-center dark:border-zinc-600 dark:bg-zinc-900/60">
               <p className="text-sm font-medium text-zinc-500 dark:text-zinc-400">
-                AI couldn&apos;t find variables
+                No path diagram yet
               </p>
               <p className="text-xs text-zinc-400 dark:text-zinc-500 max-w-64">
-                Drag variables from the toolbar or re-upload a paper with clearer hypotheses.
+                Upload a dataset in the sidebar to get started, then build a model with variables and hypotheses.
               </p>
             </div>
           </div>

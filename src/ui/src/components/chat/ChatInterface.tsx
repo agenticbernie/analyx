@@ -22,14 +22,13 @@ import {
   saveActiveJob,
 } from "@/lib/jobs";
 import { SuggestionCard } from "./SuggestionCard";
-import { IntegrityBadge } from "@/components/integrity/IntegrityBadge";
 import { ModelSelector } from "./ModelSelector";
 
 const suggestedCommands = [
-  "Add control variable for Age",
-  "Add H1: Attitude → Intention",
-  "Add mediator variable for Motivation",
-  "Analyze this model",
+  "Upload a CSV dataset to begin",
+  "Describe my data",
+  "Run descriptive statistics",
+  "Show me how SEM works",
 ];
 
 function parseCommand(text: string, modelSyntax?: string): string {
@@ -80,18 +79,22 @@ function parseCommand(text: string, modelSyntax?: string): string {
 
   if (lower.includes("analyze") || lower.includes("run")) {
     const store = useStore.getState();
+    if (!store.uploadedDataset) {
+      return "Please upload a dataset (CSV/XLS/XLSX) first using the sidebar upload button, then add variables and hypotheses to run analysis.";
+    }
     const edges = store.pathDiagram.edges;
     const nodes = store.pathDiagram.nodes;
     if (edges.length === 0 || nodes.length === 0) {
-      return "Please add variables and hypotheses to the path diagram first.\n\n**Try:**\n• `Add independent variable for X`\n• `Add H1: X → Y`";
+      return "Add variables and hypotheses to the path diagram first.\n\n**Try:**\n• `Add independent variable for X`\n• `Add H1: X → Y`";
     }
     const syntax = modelSyntax || generateSyntax();
     return `__RETRY__${syntax}`;
   }
 
   return (
-    "I can help you modify the path diagram.\n\n" +
+    "I can help you explore your data and build models.\n\n" +
     "**Commands:**\n" +
+    '• `Describe my data`\n' +
     '• `Add independent variable for X`\n' +
     '• `Add H1: X → Y`\n' +
     '• `Analyze this model`'
@@ -121,15 +124,11 @@ function generateSyntax(): string {
 function MessageBubble({
   msg,
   onApplySuggestion,
-  integrityMode,
 }: {
   msg: ChatMessage;
   onApplySuggestion?: (suggestion: NonNullable<ChatMessage["suggestion"]>) => void;
-  integrityMode?: boolean;
 }) {
   const isUser = msg.role === "user";
-  const displayText = integrityMode && !isUser ? stripCitations(msg.text) : msg.text;
-  const cited = hasCitations(msg.text);
 
   return (
     <motion.div
@@ -137,25 +136,14 @@ function MessageBubble({
       animate={{ opacity: 1, y: 0, scale: 1 }}
       className={`space-y-2 ${isUser ? "flex justify-end" : "flex justify-start flex-col"}`}
     >
-      {integrityMode && !isUser && (
-        <div className="flex items-center gap-1.5">
-          <IntegrityBadge hasCitation={cited} />
-          {cited && (
-            <span className="text-[10px] text-zinc-400">
-              Sources verified
-            </span>
-          )}
-        </div>
-      )}
-
       <div
         className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
           isUser
             ? "self-end bg-zinc-900 text-white dark:bg-white dark:text-zinc-900"
             : "self-start bg-zinc-100 text-zinc-800 dark:bg-zinc-800 dark:text-zinc-200"
-        } ${integrityMode && !isUser && !cited ? "ring-1 ring-amber-300 dark:ring-amber-700" : ""}`}
+        }`}
       >
-        {displayText.split("\n").map((line, i) => (
+        {msg.text.split("\n").map((line, i) => (
           <span key={i}>
             {i > 0 && <br />}
             {parseInline(line)}
@@ -174,21 +162,6 @@ function MessageBubble({
   );
 }
 
-const citationPattern = /\[Citation:\s*(.+?),\s*(?:p\.?|Page)\s*(\d+)\]/g;
-
-function hasCitations(text: string): boolean {
-  citationPattern.lastIndex = 0;
-  return citationPattern.test(text);
-}
-
-function stripCitations(text: string): string {
-  return text
-    .replace(citationPattern, "")
-    .replace(/\s{2,}/g, " ")
-    .replace(/\s+([.,;!?])/g, "$1")
-    .trim();
-}
-
 function parseInline(text: string): React.ReactNode {
   const parts = text.split(/(\*\*[^*]+\*\*)/g);
   return parts.map((part, i) =>
@@ -204,7 +177,6 @@ export function ChatInterface() {
   const [recentJobs, setRecentJobs] = useState(() => getActiveJobs());
   const messages = useStore((s) => s.chatMessages);
   const addChatMessage = useStore((s) => s.addChatMessage);
-  const integrityMode = useStore((s) => s.uiState.integrityMode);
   const csvFile = useStore((s) => s.csvFile);
   const uploadedDataset = useStore((s) => s.uploadedDataset);
   const selectedModelOption = useModelStore((s) => s.selectedModelOption);
@@ -458,12 +430,11 @@ export function ChatInterface() {
       >
         <AnimatePresence initial={true}>
           {messages.map((msg) => (
-            <MessageBubble
-              key={msg.id}
-              msg={msg}
-              integrityMode={integrityMode}
-              onApplySuggestion={handleApplySuggestion}
-            />
+              <MessageBubble
+                key={msg.id}
+                msg={msg}
+                onApplySuggestion={handleApplySuggestion}
+              />
           ))}
         </AnimatePresence>
 
@@ -488,10 +459,10 @@ export function ChatInterface() {
         {activeAnalysisJobs.length > 0 && (
           <div className="mb-3 flex items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            <span>
-              Background task running: {activeAnalysisJobs.length} active research
-              {activeAnalysisJobs.length > 1 ? " jobs" : " job"}.
-            </span>
+              <span>
+                Background analysis running: {activeAnalysisJobs.length} active
+                {activeAnalysisJobs.length > 1 ? " jobs" : " job"}.
+              </span>
           </div>
         )}
 

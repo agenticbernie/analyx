@@ -175,101 +175,12 @@ function getJobPollInterval(status?: string | null) {
   return isTerminalJobStatus(status) ? false : 1500;
 }
 
-export function useAnalyze() {
-  const setAnalysisResults = useStore((s) => s.setAnalysisResults);
-  const setUIState = useStore((s) => s.setUIState);
-
-  return useMutation({
-    mutationFn: (payload: AnalysisRequestPayload) =>
-      api.post("/api/v1/analyze", payload).then((r) => r.data),
-    onMutate: () => {
-      setUIState({ isAnalyzing: true });
-    },
-    onSuccess: (data) => {
-      setAnalysisResults(data);
-      setUIState({ isAnalyzing: false, activeView: "results" });
-    },
-    onError: (error: Error) => {
-      setAnalysisResults({
-        status: "error",
-        coefficients: {},
-        p_values: {},
-        fit_indices: {},
-        error_message: error.message || "Analysis failed",
-        execution_time_ms: 0,
-      });
-      setUIState({ isAnalyzing: false, activeView: "results" });
-    },
-  });
-}
-
-export function useAnalyzeWithRetry() {
-  const setAnalysisResults = useStore((s) => s.setAnalysisResults);
-  const setUIState = useStore((s) => s.setUIState);
-  const addChatMessage = useStore((s) => s.addChatMessage);
-
-  return useMutation({
-    mutationFn: (payload: {
-      method: AnalysisRequestPayload["method"];
-      model_syntax: string;
-      data_file_path: string;
-      max_retries?: number;
-    }) =>
-      api
-        .post("/api/v1/analyze/with-retry", payload)
-        .then((r) => r.data as AnalyzeWithRetryResponse),
-    onMutate: () => {
-      setUIState({ isAnalyzing: true });
-    },
-    onSuccess: (data: AnalyzeWithRetryResponse) => {
-      setAnalysisResults(data.final_result);
-      setUIState({ isAnalyzing: false, activeView: "results" });
-
-      if (!data.success && data.final_suggestion) {
-        addChatMessage({
-          id: crypto.randomUUID(),
-          role: "assistant",
-          text: `Analysis failed after ${data.total_attempts} attempt(s). ${data.final_suggestion.description}`,
-          timestamp: Date.now(),
-          suggestion: {
-            ...data.final_suggestion,
-            attempt: data.total_attempts,
-          },
-        });
-      }
-    },
-    onError: (error: Error) => {
-      setAnalysisResults({
-        status: "error",
-        coefficients: {},
-        p_values: {},
-        fit_indices: {},
-        error_message: error.message || "Analysis failed",
-        execution_time_ms: 0,
-      });
-      setUIState({ isAnalyzing: false, activeView: "results" });
-    },
-  });
-}
-
 export function useCreateExtractDiagramJob() {
   return useMutation({
     mutationFn: (payload: { paper_ids: string[]; model_option?: string }) =>
       api
         .post("/api/v1/jobs/extract-diagram", payload)
         .then((r) => r.data as JobAcceptedResponse),
-  });
-}
-
-export function useCreatePaperUploadJob() {
-  return useMutation({
-    mutationFn: (payload: { formData: FormData; timeoutMs?: number }) =>
-      api
-        .post("/api/v1/jobs/papers/upload", payload.formData, {
-          headers: { "Content-Type": "multipart/form-data" },
-          timeout: payload.timeoutMs,
-        })
-        .then((r) => r.data as JobUploadAcceptedResponse),
   });
 }
 
@@ -331,6 +242,30 @@ export function useCreateAnalyzeWithRetryJob() {
     onSettled: () => {
       setUIState({ isAnalyzing: false });
     },
+  });
+}
+
+export interface DatasetPreview {
+  dataset_id: string;
+  filename: string;
+  preview_row_count: number;
+  column_count: number;
+  columns: {
+    name: string;
+    inferred_type: string;
+    non_null_count: number;
+    null_count: number;
+  }[];
+  preview_rows: Record<string, unknown>[];
+}
+
+export function useDatasetPreview(datasetId?: string | null) {
+  return useQuery({
+    queryKey: ["dataset-preview", datasetId],
+    queryFn: () =>
+      api.get(`/api/v1/datasets/${datasetId}/preview`).then((r) => r.data as DatasetPreview),
+    enabled: Boolean(datasetId),
+    staleTime: 60 * 1000,
   });
 }
 

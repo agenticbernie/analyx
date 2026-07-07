@@ -39,9 +39,9 @@ const geistMono = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "Bernorix Agent",
+  title: "Bernorix — Data Analysis Platform",
   description:
-    "AI-native quantitative research platform. Ingest papers, build path diagrams, run SEM analysis, and export reproducible syntax.",
+    "Upload datasets (CSV/XLS/XLSX), preview data, run statistical analysis, and export results. Built for researchers who need fast, reliable quantitative analysis.",
 };
 
 export default function RootLayout({

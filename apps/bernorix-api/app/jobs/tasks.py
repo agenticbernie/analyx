@@ -17,7 +17,6 @@ from app.services.analysis_workflow import (
     run_analysis_with_retry,
 )
 from app.services.paper_context import retrieve_paper_context
-from app.services.paper_ingestion import load_job_pdf_to_local_path, process_pdf
 from app.services.r2_client import get_job_artifact, put_job_artifact
 
 logger = logging.getLogger(__name__)
@@ -266,36 +265,6 @@ def run_analyze_with_retry_job(job: Job, store: JobStore) -> None:
     finally:
         if cleanup_path and os.path.exists(cleanup_path):
             os.unlink(cleanup_path)
-
-
-def run_paper_ingestion_job(job: Job, store: JobStore) -> None:
-    payload = job.request_payload
-    storage_backend = payload["storage_backend"]
-    source_ref = payload["source_ref"]
-    filename = payload["filename"]
-    paper_id = payload["paper_id"]
-
-    update_job_progress(store, job.job_id, "downloading_pdf", "Preparing PDF for ingestion.", 10)
-    local_path, should_cleanup = load_job_pdf_to_local_path(storage_backend, source_ref)
-
-    try:
-        update_job_progress(store, job.job_id, "parsing_pdf", "Parsing PDF contents.", 35)
-        update_job_progress(store, job.job_id, "chunking", "Chunking extracted text.", 60)
-        update_job_progress(store, job.job_id, "indexing", "Indexing chunks into the knowledge store.", 85)
-        metadata = process_pdf(
-            local_path,
-            filename,
-            paper_id,
-            source_path=source_ref,
-            r2_key=source_ref if storage_backend == "r2" else "",
-            upload_pdf_to_r2=False,
-        )
-        complete_job(store, job, metadata, artifact_name="result.json")
-    finally:
-        if should_cleanup and os.path.exists(local_path):
-            os.unlink(local_path)
-        if storage_backend == "local" and os.path.exists(source_ref):
-            os.unlink(source_ref)
 
 
 def read_job_result_payload(job: Job) -> Any:

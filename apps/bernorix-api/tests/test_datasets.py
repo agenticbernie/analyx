@@ -107,3 +107,39 @@ def test_xlsx_can_be_read_by_core(tmp_path):
 
     assert list(frame.columns) == ["x", "y"]
     assert frame.shape == (2, 2)
+
+
+def test_dataset_preview_returns_columns_and_rows():
+    upload = request(
+        "POST",
+        "/api/v1/datasets/upload",
+        files={"file": ("sample.csv", b"name,age,score\nAlice,30,85.5\nBob,25,92.0\n", "text/csv")},
+    )
+    dataset_id = upload.json()["dataset_id"]
+
+    response = request("GET", f"/api/v1/datasets/{dataset_id}/preview")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["dataset_id"] == dataset_id
+    assert body["column_count"] == 3
+    assert len(body["columns"]) == 3
+    assert body["columns"][0]["name"] == "name"
+    assert body["columns"][2]["inferred_type"] in ("float", "text")
+    assert len(body["preview_rows"]) == 2
+    assert body["preview_rows"][0]["name"] == "Alice"
+
+
+def test_dataset_preview_404():
+    response = request("GET", "/api/v1/datasets/nonexistent/preview")
+    assert response.status_code == 404
+
+
+def test_upload_file_content_validation_rejects_empty_file():
+    response = request(
+        "POST",
+        "/api/v1/files/upload",
+        files={"file": ("data.csv", b"", "text/csv")},
+    )
+    assert response.status_code == 400
+    assert "empty" in response.json()["detail"].lower()

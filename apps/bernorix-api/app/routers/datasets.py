@@ -6,6 +6,7 @@ from app.services.dataset_storage import (
     DATASET_MAX_FILE_SIZE,
     DATASET_MAX_FILE_SIZE_MB,
     get_dataset_metadata,
+    get_dataset_preview,
     persist_dataset_for_analysis,
     validate_dataset_filename,
 )
@@ -40,3 +41,8 @@ async def get_dataset(dataset_id: str) -> dict:
     if metadata is None:
         raise HTTPException(status_code=404, detail="Dataset not found.")
     return metadata
+
+
+@router.get("/{dataset_id}/preview")
+async def preview_dataset(dataset_id: str) -> dict:
+    return get_dataset_preview(dataset_id)

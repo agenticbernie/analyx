@@ -1,10 +1,12 @@
 import json
+import math
 import os
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import pandas as pd
 from fastapi import HTTPException, status
 
 from app.services.r2_client import (
@@ -135,6 +137,74 @@ def resolve_dataset_to_local_path(storage_backend: str, data_file_path: str) -> 
         return tmp.name, True
 
     raise ValueError(f"Unsupported dataset storage backend: {storage_backend}")
+
+
+def get_dataset_preview(dataset_id: str, max_rows: int = 10) -> dict[str, Any]:
+    metadata = get_dataset_metadata(dataset_id)
+    if metadata is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Dataset not found.",
+        )
+
+    storage_backend = metadata["storage_backend"]
+    data_file_path = metadata["data_file_path"]
+    local_path, should_cleanup = resolve_dataset_to_local_path(
+        str(storage_backend), str(data_file_path)
+    )
+
+    try:
+        ext = Path(data_file_path).suffix.lower()
+        if ext == ".csv":
+            df = pd.read_csv(local_path, nrows=max_rows)
+        elif ext == ".xls":
+            df = pd.read_excel(local_path, engine="xlrd", nrows=max_rows)
+        elif ext == ".xlsx":
+            df = pd.read_excel(local_path, engine="openpyxl", nrows=max_rows)
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported file format: {ext}",
+            )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Failed to read dataset: {exc}",
+        ) from exc
+    finally:
+        if should_cleanup and os.path.exists(local_path):
+            os.unlink(local_path)
+
+    columns = []
+    for col in df.columns:
+        dtype = str(df[col].dtype)
+        if "int" in dtype:
+            inferred = "integer"
+        elif "float" in dtype:
+            inferred = "float"
+        elif "datetime" in dtype:
+            inferred = "datetime"
+        elif "bool" in dtype:
+            inferred = "boolean"
+        else:
+            inferred = "text"
+        columns.append({
+            "name": str(col),
+            "inferred_type": inferred,
+            "non_null_count": int(df[col].notna().sum()),
+            "null_count": int(df[col].isna().sum()),
+        })
+
+    rows = df.fillna("").head(max_rows).to_dict(orient="records")
+
+    return {
+        "dataset_id": dataset_id,
+        "filename": metadata.get("filename", ""),
+        "preview_row_count": len(rows),
+        "column_count": int(df.shape[1]),
+        "columns": columns,
+        "preview_rows": rows,
+    }
 
 
 def _content_type_for_filename(filename: str) -> str:

@@ -1,6 +1,6 @@
 from typing import Dict, List, Literal, Optional
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
 from app.core.preprocessing import MissingValueStrategy
@@ -11,28 +11,15 @@ from app.core.reporting import (
     interpret_fit_indices,
 )
 from app.core.schema import (
-    AnalysisRequest,
     AnalysisResult,
     PathDiagramEdge,
     PathDiagramNode,
 )
-from app.agent.citation_tracker import get_tracker, parse_citations, strip_citation_markers
 from app.core.sdk import core
-from app.services.analysis_workflow import (
-    AnalyzeWithRetryRequest,
-    AnalyzeWithRetryResponse,
-    run_analysis_with_retry,
-)
+
 
 
 router = APIRouter(prefix="/api/v1", tags=["analysis"])
-
-
-@router.post("/analyze/with-retry", response_model=AnalyzeWithRetryResponse)
-async def analyze_with_retry(body: AnalyzeWithRetryRequest, response: Response):
-    """Legacy synchronous endpoint. Prefer ``POST /api/v1/jobs/analyze-with-retry``."""
-    response.headers["X-Bernorix-Legacy-Endpoint"] = "/api/v1/jobs/analyze-with-retry"
-    return run_analysis_with_retry(body)
 
 
 class SyntaxValidationRequest(BaseModel):
@@ -145,13 +132,6 @@ async def export_syntax(body: ExportSyntaxRequest):
         content_type=_CONTENT_TYPES.get(body.target, "text/plain"),
         filename=f"bernorix_model{_FILE_EXTENSIONS.get(body.target, '.txt')}",
     )
-
-
-@router.post("/analyze", response_model=AnalysisResult)
-async def analyze(request: AnalysisRequest, response: Response):
-    """Legacy synchronous endpoint. Prefer ``POST /api/v1/jobs/analyze``."""
-    response.headers["X-Bernorix-Legacy-Endpoint"] = "/api/v1/jobs/analyze"
-    return core.run_analysis(request)
 
 
 @router.post("/validate-syntax", response_model=SyntaxValidationResponse)
@@ -275,74 +255,7 @@ async def validate_diagram(body: PathDiagramValidationRequest):
         )
 
 
-class RecordProvenanceRequest(BaseModel):
-    claim: str = Field(..., description="The extracted variable/hypothesis/statement text")
-    claim_type: str = Field(default="statement", description="Type: variable, hypothesis, or statement")
-    citations: List[dict] = Field(default_factory=list, description="List of {source_file, page_number} dicts")
 
 
-class ProvenanceResponse(BaseModel):
-    claim: str = Field(..., description="The claim text")
-    claim_type: str = Field(..., description="Type of claim")
-    citations: List[dict] = Field(default_factory=list, description="Supporting citations")
-    is_ai_synthesized: bool = Field(..., description="True if no supporting citations")
 
 
-class ProvenanceBatchResponse(BaseModel):
-    entries: List[ProvenanceResponse] = Field(..., description="All provenance entries")
-    ai_synthesized_count: int = Field(..., description="Number of AI-synthesized claims")
-    cited_count: int = Field(..., description="Number of cited claims")
-
-
-@router.post("/integrity/provenance", response_model=ProvenanceBatchResponse)
-async def get_provenance():
-    """Return all citation provenance records for the current session.
-
-    Used by the frontend Integrity Mode to highlight which claims are
-    backed by citations and which are AI-synthesized.
-    """
-    tracker = get_tracker()
-    entries = [
-        ProvenanceResponse(
-            claim=e.claim,
-            claim_type=e.claim_type,
-            citations=[
-                {"source_file": c.source_file, "page_number": c.page_number}
-                for c in e.citations
-            ],
-            is_ai_synthesized=e.is_ai_synthesized,
-        )
-        for e in tracker.to_dict()
-    ]
-    return ProvenanceBatchResponse(
-        entries=entries,
-        ai_synthesized_count=len(tracker.ai_synthesized()),
-        cited_count=len(tracker.all_cited()),
-    )
-
-
-class ParseCitationsRequest(BaseModel):
-    text: str = Field(..., description="Text that may contain [Citation: ...] markers")
-
-
-class ParseCitationsResponse(BaseModel):
-    clean_text: str = Field(..., description="Text with citation markers removed")
-    citations: List[dict] = Field(default_factory=list, description="Extracted citations")
-
-
-@router.post("/integrity/parse-citations", response_model=ParseCitationsResponse)
-async def parse_citations_endpoint(body: ParseCitationsRequest):
-    """Strip citation markers from text and return extracted citations.
-
-    Useful for the frontend to parse assistant responses and determine
-    which parts are cited vs. AI-synthesized.
-    """
-    citations = parse_citations(body.text)
-    clean = strip_citation_markers(body.text)
-    return ParseCitationsResponse(
-        clean_text=clean,
-        citations=[
-            {"source_file": c.source_file, "page_number": c.page_number}
-            for c in citations
-        ],
-    )

@@ -56,7 +56,6 @@ export interface UIState {
   activeView: "diagram" | "results" | "chat";
   isAnalyzing: boolean;
   isExtracting: boolean;
-  integrityMode: boolean;
 }
 
 export interface AnalysisSuggestion {
@@ -110,15 +109,14 @@ const DEFAULT_DIAGRAM: PathDiagram = { nodes: [], edges: [] };
 const DEFAULT_UI: UIState = {
   sidebarOpen: true,
   rightPanelOpen: true,
-  activeView: "diagram",
+  activeView: "results",
   isAnalyzing: false,
   isExtracting: false,
-  integrityMode: false,
 };
 const DEFAULT_CHAT_MESSAGE: ChatMessage = {
   id: "welcome",
   role: "assistant",
-  text: "Hi! I'm Bernorix. You can ask me to modify the path diagram, run analyses, or suggest improvements.\n\n**Try:**\n• \"Add a control variable for Age\"\n• \"Add H1: Attitude → Intention\"\n• \"Analyze this model\"",
+  text: "Hi! I'm Bernorix. Upload a dataset (CSV/XLS/XLSX) to begin.\n\nOnce data is loaded, I can help with:\n• Exploring and previewing your data\n• Running descriptive statistics\n• Setting up and running SEM analysis\n• Interpreting results",
   timestamp: Date.now(),
 };
 
