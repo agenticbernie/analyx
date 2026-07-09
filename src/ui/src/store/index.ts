@@ -72,6 +72,22 @@ export interface ChatMessage {
   text: string;
   timestamp: number;
   suggestion?: AnalysisSuggestion;
+  type?: "text" | "dataset-summary" | "insight" | "sem-results";
+  insight?: InsightData;
+  analysisResult?: AnalysisResult;
+}
+
+export interface InsightSection {
+  type: "text" | "stat" | "correlation" | "table" | "error";
+  label?: string;
+  body: string;
+  value?: string;
+}
+
+export interface InsightData {
+  title: string;
+  sections: InsightSection[];
+  actions?: { label: string; onClick?: () => void }[];
 }
 
 // ── Store interface ─────────────────────────────────────────────
@@ -99,6 +115,7 @@ interface AppStore {
   setCsvFile: (path: string | null) => void;
   setUploadedDataset: (dataset: UploadedDataset | null) => void;
   addChatMessage: (msg: ChatMessage) => void;
+  setIsAnalyzing: (v: boolean) => void;
   clearChat: () => void;
   reset: () => void;
 }
@@ -203,6 +220,8 @@ export const useStore = create<AppStore>((set) => ({
       uploadedDataset: dataset,
       csvFile: dataset?.data_file_path ?? null,
     }),
+
+  setIsAnalyzing: (v) => set({ uiState: { ...DEFAULT_UI, isAnalyzing: v, activeView: "chat" } }),
 
   addChatMessage: (msg) =>
     set((state) => ({
