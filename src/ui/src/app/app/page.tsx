@@ -329,7 +329,7 @@ export default function AppPage() {
       {/* Conversation */}
       <div ref={listRef} className="flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl px-6 py-8">
-          {chatMessages.length === 0 && !uploadedDataset ? (
+          {!uploadedDataset ? (
             <UploadZone />
           ) : (
             <div className="space-y-6">

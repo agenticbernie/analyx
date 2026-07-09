@@ -3,12 +3,10 @@
 import { useRef, type ChangeEvent, type DragEvent } from "react";
 import { Upload } from "lucide-react";
 import { useDatasetUpload } from "@/hooks/useDatasetUpload";
-import { useStore } from "@/store";
 
 export function UploadZone() {
   const inputRef = useRef<HTMLInputElement>(null);
   const { upload, isUploading, progressPercent } = useDatasetUpload();
-  const chatMessages = useStore((s) => s.chatMessages);
 
   const handleFile = (file: File) => {
     if (file) upload(file);
@@ -26,17 +24,16 @@ export function UploadZone() {
     if (file) handleFile(file);
   };
 
-  const welcomeMessage = chatMessages.find((m) => m.id === "welcome");
-
   return (
     <div className="flex flex-col items-center justify-center py-16">
-      {welcomeMessage && (
-        <div className="mb-10 max-w-lg text-center">
-          <p className="text-base leading-relaxed text-text-primary whitespace-pre-wrap">
-            {welcomeMessage.text}
-          </p>
-        </div>
-      )}
+      <div className="mb-10 max-w-lg text-center">
+        <p className="text-sm leading-relaxed text-text-secondary">
+          Upload a dataset (CSV, XLS, or XLSX) to begin.
+        </p>
+        <p className="mt-2 text-sm leading-relaxed text-text-secondary">
+          Bernorix will analyze it and provide instant insights.
+        </p>
+      </div>
 
       <div
         onDrop={handleDrop}
