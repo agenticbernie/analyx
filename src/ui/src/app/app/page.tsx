@@ -37,6 +37,7 @@ export default function AppPage() {
 
   // Analysis job state
   const [analysisJobId, setAnalysisJobId] = useState<string | null>(null);
+  const runAnalysisRef = useRef<(method: "descriptive" | "pls_sem" | "cb_sem", syntax?: string) => void>(() => {});
   const analyzeWithRetryJob = useCreateAnalyzeWithRetryJob();
   const analysisJob = useJob(analysisJobId);
   const analysisEvents = useJobEvents(analysisJobId, analysisJob.data?.status);
@@ -222,30 +223,32 @@ export default function AppPage() {
           actions: [
             {
               label: "Run Full Analysis",
+              onClick: () => runAnalysisRef.current("descriptive"),
             },
             {
               label: "Export",
+              onClick: () => addToast({ message: "Export formats coming soon.", type: "info" }),
             },
           ],
         },
       });
     }, 1200);
-  }, [uploadedDataset, preview, addChatMessage, setIsAnalyzing]);
+  }, [uploadedDataset, preview, addChatMessage, setIsAnalyzing, addToast]);
 
   const handleRunAnalysis = useCallback(
-    (syntax: string) => {
+    (method: "descriptive" | "pls_sem" | "cb_sem", syntax?: string) => {
       if (!csvFile || !uploadedDataset) return;
       terminalHandledRef.current = null;
       analyzeWithRetryJob.mutate(
         {
-          method: "pls_sem",
-          model_syntax: syntax,
+          method,
+          model_syntax: syntax ?? "",
           data_file_path: csvFile,
           options: {
             dataset_id: uploadedDataset.dataset_id,
             storage_backend: uploadedDataset.storage_backend,
           },
-          max_retries: 2,
+          max_retries: method === "descriptive" ? 1 : 2,
         },
         {
           onSuccess: (job) => {
@@ -272,6 +275,11 @@ export default function AppPage() {
     },
     [analyzeWithRetryJob, csvFile, uploadedDataset, addChatMessage, setIsAnalyzing]
   );
+
+  // Sync ref so effects can access latest handleRunAnalysis
+  useEffect(() => {
+    runAnalysisRef.current = handleRunAnalysis;
+  }, [handleRunAnalysis]);
 
   const handleExport = useCallback(() => {
     addToast({ message: "Export formats: SPSS, Stata, AMOS, APA — coming in Phase 5.", type: "info" });

@@ -8,7 +8,7 @@ import { useStore } from "@/store";
 export function ChatInput({
   onRunAnalysis,
 }: {
-  onRunAnalysis?: (syntax: string) => void;
+  onRunAnalysis?: (method: "descriptive" | "pls_sem" | "cb_sem", syntax?: string) => void;
 }) {
   const [input, setInput] = useState("");
   const uploadedDataset = useStore((s) => s.uploadedDataset);
@@ -27,7 +27,7 @@ export function ChatInput({
     });
 
     if (onRunAnalysis && text.toLowerCase().includes("run")) {
-      onRunAnalysis("auto ~ detected");
+      onRunAnalysis("descriptive");
       return;
     }
     setTimeout(() => {

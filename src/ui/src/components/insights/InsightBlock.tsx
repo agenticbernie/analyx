@@ -60,7 +60,12 @@ export function InsightBlock({ insight }: { insight: InsightData }) {
       {insight.actions && insight.actions.length > 0 && (
         <div className="mt-4 flex items-center gap-2">
           {insight.actions.map((action, i) => (
-            <Button key={i} variant="outline" size="sm">
+            <Button
+              key={i}
+              variant="outline"
+              size="sm"
+              onClick={action.onClick}
+            >
               {action.label === "Export" && <Download className="mr-1 h-3.5 w-3.5" />}
               {action.label}
             </Button>
